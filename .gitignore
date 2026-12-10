@@ -1,0 +1,11 @@
+.venv/
+.env
+.connections.json
+.settings.json
+projects/
+__pycache__/
+models/
+music/
+stickman_jobs/
+*.pyc
+.llm_workdir/

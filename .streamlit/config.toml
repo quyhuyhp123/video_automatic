@@ -1,0 +1,10 @@
+[browser]
+gatherUsageStats = false
+
+[server]
+headless = true
+port = 8501
+maxUploadSize = 1024
+
+[theme]
+base = "light"
