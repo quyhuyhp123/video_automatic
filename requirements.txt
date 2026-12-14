@@ -12,3 +12,5 @@ pypdf
 faster-whisper
 realesrgan-ncnn-py
 rife-ncnn-vulkan-python-tntwise
+playwright
+google-auth-oauthlib

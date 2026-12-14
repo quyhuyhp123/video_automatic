@@ -22,6 +22,7 @@ Chi tiết từng tính năng xem thêm ở [README.md](README.md).
 | 5 | Tab 2️⃣ | **🎨 Tạo ảnh khung hình** → xem lại → **🎬 Tạo video** | ~1–2 phút/ảnh, vài phút/clip |
 | 6 | Tab 3️⃣ | Bật/tắt lồng tiếng, phụ đề; chọn nhạc (🤖 Tự động / 🔇 Không có / ⚙️ Thiết đặt); chọn giọng | 1–2 phút |
 | 7 | Tab 4️⃣ | Chọn độ phân giải, phụ đề → **🚀 Xuất video** | 1–5 phút |
+| 8 | Tab 5️⃣ | ✨ AI gợi ý tiêu đề + hashtag → tick đã xem → **🚀 Đăng** YouTube/TikTok | vài phút |
 
 ---
 
@@ -215,6 +216,20 @@ Bỏ qua bước này nếu bạn chỉ muốn tự mô tả phong cách (chọn
 
 ---
 
+## Bước 8. Đăng lên YouTube / TikTok (tab 5️⃣)
+
+**Lần đầu (mỗi nền tảng một lần):** giữ cách **🌐 Trình duyệt** → bấm **🔑 Đăng nhập** → đăng nhập YouTube (hoặc TikTok) trong cửa sổ Edge vừa mở → **đóng cửa sổ Edge đó** → bấm **🔍 Kiểm tra**, thấy ✅ là xong.
+
+**Mỗi video:**
+1. Chọn file video đã xuất (mỗi ngôn ngữ giọng đọc là một file).
+2. Bấm **✨ AI gợi ý theo kịch bản**, rồi sửa tiêu đề, mô tả, câu mở đầu TikTok, hashtag. Mở **👀 Xem trước** để xem đúng nội dung sẽ đăng.
+3. Tick YouTube/TikTok, chọn chế độ xem. Video AI trông như thật thì tick ô khai báo nội dung AI.
+4. Tick **Tôi đã xem lại video ở bước 4**, bấm **🚀 Đăng YouTube + TikTok**. Cửa sổ Edge tự làm hết; đừng đóng nó cho tới khi app báo ✅.
+
+Cách **🔑 API chính thức** cần tự tạo ứng dụng ở Google Cloud / TikTok Developers (hướng dẫn trong mục **🔧 Cài đặt API chính thức**), và video bị khoá riêng tư cho tới khi ứng dụng qua duyệt.
+
+---
+
 ## Làm Codex ở nhà: kiểm tra từng bước
 
 Phần Codex chưa chạy thử được ở công ty vì mạng chặn. Ở nhà, kiểm tra theo thứ tự sau. Bước nào lỗi thì chụp lại dòng lỗi màu đỏ trong app.
@@ -246,6 +261,8 @@ Ghi chú:
 | gflow báo *Chưa đăng nhập Google* | Bấm **🔑 Mở cửa sổ đăng nhập** ở thẻ Google Flow, đăng nhập lại rồi **🔌 Kết nối** |
 | gflow từ chối vì vượt giới hạn credit | Flow báo giá cao hơn ô **Giới hạn credit mỗi clip**: tăng giới hạn, chọn `veo-lite`, hoặc giảm độ dài shot. Không tốn credit |
 | gflow báo lỗi sau khi Google đổi Flow | Cập nhật: `uv tool upgrade gflow-cli`. Vẫn lỗi thì dùng Colab |
+| Đăng video báo cửa sổ Edge đăng nhập vẫn đang mở | Đóng cửa sổ Edge mở bằng **🔑 Đăng nhập** rồi bấm đăng lại |
+| Đăng video lỗi "không thấy ô …" | YouTube/TikTok đổi giao diện. Xem ảnh `loi_dang_*.png` trong thư mục output; tạm đăng tay |
 | **📁 Chọn thư mục…** không hiện hộp thoại | Hộp thoại có thể nằm sau cửa sổ trình duyệt. Hoặc dán thẳng đường dẫn vào ô bên cạnh |
 
 ---

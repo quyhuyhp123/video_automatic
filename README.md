@@ -23,6 +23,7 @@ Lần chạy đầu tiên (chưa có thư mục `.venv`), cả hai cách đều 
 | 2️⃣ **Tạo video** | Chọn nguồn tạo video. Nếu dùng ảnh: chọn nhân vật (**📚 ảnh nhân vật từ tài liệu** hoặc ảnh riêng của dự án), rồi tạo **ảnh khung hình** cho từng shot (và ảnh cuối nếu bật **🎯 Ảnh đầu + ảnh cuối**). Bấm **Tạo video**. Cảnh nào chưa ưng thì bấm **🔁 Ảnh** hoặc **🔁 Video** ở cảnh đó. |
 | 3️⃣ **Lồng tiếng, nhạc & phụ đề** | Bật/tắt **🎙️ Lồng tiếng** và **💬 Phụ đề**; chọn **🎵 Nhạc nền & tiếng động**: 🤖 Tự động (theo skill) / 🔇 Không có / ⚙️ Thiết đặt. Bật lồng tiếng hoặc phụ đề thì mới hiện các mục: chọn ngôn ngữ (16 thứ tiếng), **👩 Nữ / 👨 Nam** và giọng (chỉ khi lồng tiếng), bấm **Dịch** để AI dịch lời thoại. |
 | 4️⃣ **Xuất video** | Chọn kiểu **phụ đề** (nếu bật), **độ phân giải** (720p → 4K) và cách **tăng độ nét**, rồi bấm **Xuất video**. Âm thanh dùng đúng lựa chọn ở tab 3️⃣ (có một dòng tóm tắt). |
+| 5️⃣ **Đăng video** | Chọn file đã xuất, bấm **✨ AI gợi ý** (tiêu đề, mô tả, câu mở đầu TikTok, hashtag) rồi sửa lại. Chọn YouTube và/hoặc TikTok, tick **đã xem lại video**, bấm **🚀 Đăng**: một lần bấm đăng lên cả hai. |
 
 Muốn thử hết quy trình mà không tốn tiền: nguồn video **Ảnh tĩnh + zoom/lia máy**, nguồn ảnh **Demo**, giọng **Edge TTS** hoặc **Piper**. Ảnh demo chỉ là người que kèm chữ mô tả, nên video chưa đẹp, nhưng mọi bước đều chạy thật.
 
@@ -334,6 +335,22 @@ python stickman_worker.py --port 8000 --token <mật-khẩu-tự-đặt> --min-l
 Worker tự liệt kê model vừa GPU/RAM của máy. Card 24 GB trở lên thì thêm `--offload none` (nhanh hơn với LTX/Wan 1.3B).
 Muốn thử kết nối mà không cần GPU: `python stickman_worker.py --dry-run`. Worker trả về ảnh/clip giả.
 
+## Đăng lên YouTube / TikTok (tab 5️⃣)
+
+Mỗi nền tảng chọn một trong hai cách:
+
+| | 🌐 Trình duyệt (mặc định) | 🔑 API chính thức |
+|---|---|---|
+| Cài đặt | Bấm **🔑 Đăng nhập**: Edge mở bằng hồ sơ riêng của app (`.publish_browser/`). Đăng nhập YouTube/TikTok, **đóng cửa sổ Edge đó**, bấm **🔍 Kiểm tra** | Tự tạo ứng dụng trên Google Cloud (OAuth client *Desktop app*, bật YouTube Data API v3) và TikTok Developers (app *Desktop*, Login Kit + Content Posting API, Redirect URI `http://127.0.0.1:3455/callback/`). Hướng dẫn ở mục **🔧 Cài đặt API chính thức** trong tab 5 |
+| Chế độ xem | Công khai ngay | **Bị khoá riêng tư** cho tới khi ứng dụng qua audit của Google/TikTok (YouTube khoá vĩnh viễn video đã đăng lúc chưa duyệt; TikTok bắt tài khoản để riêng tư) |
+| Khi đăng | Edge tự mở trang tải lên, điền tiêu đề, mô tả, hashtag, chọn chế độ xem rồi bấm Đăng. **Đừng đóng cửa sổ Edge đó** cho tới khi app báo xong | Tải thẳng file lên máy chủ, không mở trình duyệt |
+| Rủi ro | Phụ thuộc giao diện web: YouTube/TikTok đổi giao diện thì có thể phải sửa bộ chọn ở `studio/publish_browser.py`. Lỗi thì có ảnh chụp màn hình trong `output/`. Điều khoản nền tảng không khuyến khích tự động hoá | Ổn định, đúng điều khoản |
+
+- **Nội dung AI:** ô *Khai báo nội dung do AI tạo* (TikTok, bật sẵn) và *nội dung thay đổi / tổng hợp* (YouTube, chỉ cần khi video trông như người/sự kiện thật).
+- Video dọc 9:16 dưới 3 phút được YouTube tự xếp vào Shorts. TikTok nhận video ngang nhưng hiện viền đen.
+- App nhớ file nào đã đăng lên đâu (mục **🗂️ Đã đăng**) và hỏi lại trước khi đăng trùng.
+- Phụ đề `.srt` chưa tự tải lên: dùng phụ đề in cứng, hoặc tải `.srt` thủ công trong YouTube Studio.
+
 ## File và thư mục
 
 ```
@@ -346,6 +363,8 @@ gen_video/
 ├─ skills/<tên>/        ← skill: skill.json, frames/, characters/ (ảnh nhân vật), sounds/ (tiếng động, giọng, nhạc), media/ (bản sao gọn video gốc)
 ├─ models/piper/        ← giọng Piper đã tải
 ├─ .env                 ← API key (tự tạo khi bấm Kết nối, KHÔNG chia sẻ file này)
+├─ .publish_browser/    ← hồ sơ Edge đã đăng nhập YouTube/TikTok (KHÔNG chia sẻ)
+├─ .youtube_*.json, .tiktok_token.json ← khoá/token API đăng video (KHÔNG chia sẻ)
 └─ projects/<dự án>/
    ├─ project.json      ← kịch bản, cài đặt
    ├─ ref/              ← tài liệu tham khảo vừa phân tích (cùng cấu trúc với skill)
@@ -366,4 +385,6 @@ gen_video/
 - **Edge TTS thỉnh thoảng lỗi:** app tự thử lại 6 lần. Nếu vẫn lỗi, đợi một lúc rồi xuất lại; các câu đã đọc được giữ trong cache.
 - **Piper đọc sai vài từ tiếng Việt:** đây là giới hạn của giọng offline. Đổi sang giọng `vi_VN-vais1000-medium`, hoặc dùng Edge TTS.
 - **Worker Colab không kết nối được:** kiểm tra ô cuối của notebook còn chạy không, và URL/TOKEN đã dán đúng bản mới nhất chưa.
+- **Đăng video báo "Cửa sổ Edge đăng nhập của app vẫn đang mở":** đóng cửa sổ Edge mở bằng nút 🔑 Đăng nhập rồi bấm đăng lại.
+- **Đăng video lỗi "không thấy ô …":** YouTube/TikTok vừa đổi giao diện. Xem ảnh chụp `loi_dang_*.png` trong thư mục output; tạm thời đăng tay hoặc dùng 🔑 API.
 - **ffmpeg:** dùng bản đi kèm thư viện `imageio-ffmpeg`, không cần cài thêm.

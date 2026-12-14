@@ -15,6 +15,7 @@ import random
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
@@ -33,7 +34,7 @@ from studio.image import (IMAGE_PROVIDERS, CLIImage, cast_text, character_portra
 from studio.styles import (RANDOM_MODES, STYLES, build_prompt, estimate_tokens, is_long_prompt_model, open_model_prompt,
                            pick_random, prompt_budget)
 from studio import reference as refm
-from studio import interp, upscale
+from studio import interp, publish, upscale
 from studio.tts import LANGUAGES, TTS_PROVIDERS, synth_scene
 from studio.video import (CLIP_CHOICES, VIDEO_PROVIDERS, audio_capable, clip_seconds, fit_duration, make_clip,
                           plan_parts)
@@ -411,9 +412,10 @@ else:
 
 st.sidebar.divider()
 st.sidebar.markdown("**Quy trình**  \n⚙️ Kết nối dịch vụ  \n1️⃣ Viết kịch bản  \n2️⃣ Tạo video từng cảnh  \n"
-                    "3️⃣ Giọng đọc, nhạc & phụ đề  \n4️⃣ Xuất video  \n\n📖 Hướng dẫn: `HUONG_DAN_LAM_VIDEO.md`")
+                    "3️⃣ Giọng đọc, nhạc & phụ đề  \n4️⃣ Xuất video  \n5️⃣ Đăng YouTube / TikTok  \n\n📖 Hướng dẫn: `HUONG_DAN_LAM_VIDEO.md`")
 
-tabs = st.tabs(["⚙️ Kết nối", "1️⃣ Kịch bản", "2️⃣ Tạo video", "3️⃣ Lồng tiếng, nhạc & phụ đề", "4️⃣ Xuất video"])
+tabs = st.tabs(["⚙️ Kết nối", "1️⃣ Kịch bản", "2️⃣ Tạo video", "3️⃣ Lồng tiếng, nhạc & phụ đề", "4️⃣ Xuất video",
+                "5️⃣ Đăng video"])
 
 # ================================================================= ⚙️ KẾT NỐI
 with tabs[0]:
@@ -2343,3 +2345,218 @@ with tabs[4]:
                         st.video(v["video"], subtitles=subs_arg)
                         st.caption(f"⏱ {v['seconds']}s" + (f" · 🖼️ {v['size']}" if v.get("size") else "")
                                    + (" · 📝 " + ", ".join(LANGUAGES.get(sl, sl) for sl in srts) if srts else ""))
+
+# ================================================================= 5️⃣ ĐĂNG VIDEO
+with tabs[5]:
+    st.subheader("5. Đăng lên YouTube / TikTok")
+    outs = [(k, v) for k, v in D.get("outputs", {}).items() if Path(v["video"]).exists()]
+    if not outs:
+        st.info("Xuất video ở bước 4 trước, xem lại cho ưng rồi quay lại đây đăng.")
+    else:
+        P = D.setdefault("publish", {})
+        keys = [k for k, _ in outs]
+        out_map = dict(outs)
+
+        def out_label(k: str) -> str:
+            v = out_map[k]
+            return (f"{LANGUAGES.get(k.split('_')[0], 'Không lồng tiếng')} · {Path(v['video']).name} "
+                    f"({v['seconds']}s{', ' + v['size'] if v.get('size') else ''})")
+
+        cols = st.columns([5, 3])
+        with cols[0]:
+            P["video"] = st.selectbox("Video sẽ đăng (file đã xuất ở bước 4)", keys,
+                                      index=keys.index(P["video"]) if P.get("video") in keys else 0,
+                                      format_func=out_label, key=K("pubvideo"))
+            vout = out_map[P["video"]]
+            vpath = Path(vout["video"])
+            portrait = D.get("aspect") == "9:16"
+            vlang = P["video"].split("_")[0] if P["video"].split("_")[0] in LANGUAGES else D["primary_lang"]
+
+            # ---------- nội dung đăng
+            with st.container(border=True):
+                st.markdown("##### 📝 Tiêu đề, mô tả & hashtag")
+                llm_p = ref_llm()
+                if st.button("✨ AI gợi ý theo kịch bản", disabled=llm_p is None, key=K("pubsuggest"),
+                             help="Dùng mô hình AI đã chọn ở bước 1, viết bằng ngôn ngữ của video đang chọn."
+                             if llm_p else "Kết nối mô hình AI ở tab ⚙️ trước."):
+                    narr = [(s.get("narration") or {}).get(vlang, "") for s in proj.scenes]
+                    try:
+                        with st.spinner("Đang viết tiêu đề và hashtag..."):
+                            sug = publish.suggest_meta(llm_p, D.get("title", ""), D.get("topic", ""), narr,
+                                                       LANGUAGES.get(vlang, vlang), portrait)
+                        for f in ("title", "description", "caption", "hashtags"):
+                            P[f] = sug[f]
+                            st.session_state.pop(K(f"pub_{f}"), None)  # ô nhập lấy lại giá trị mới từ P
+                        proj.save()
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Không gợi ý được: {e}")
+                P.setdefault("title", D.get("title", ""))
+                P["title"] = st.text_input(f"Tiêu đề YouTube (tối đa {publish.YT_TITLE_MAX} ký tự)", P.get("title", ""),
+                                           max_chars=publish.YT_TITLE_MAX, key=K("pub_title"))
+                P["description"] = st.text_area("Mô tả YouTube", P.get("description", ""), height=110,
+                                                 key=K("pub_description"))
+                P["caption"] = st.text_area("Chú thích TikTok (câu mở đầu; để trống thì dùng tiêu đề)",
+                                            P.get("caption", ""), height=70, key=K("pub_caption"))
+                P["hashtags"] = st.text_input("Hashtag (cách nhau bằng dấu cách)", P.get("hashtags", ""),
+                                              placeholder="#hoathinh #khampha #shorts", key=K("pub_hashtags"))
+                tags = publish.parse_tags(P["hashtags"])
+                ytm = publish.youtube_meta(P)
+                if tags:
+                    st.caption("Hashtag: " + publish.hashtag_line(tags)
+                               + (f" · YouTube nhận {len(ytm['tags'])}/{len(tags)} thẻ (giới hạn 500 ký tự)"
+                                  if len(ytm["tags"]) < len(tags) else ""))
+                with st.expander("👀 Xem trước nội dung sẽ đăng"):
+                    st.markdown("**YouTube**")
+                    st.text(f"{ytm['title']}\n\n{ytm['description']}")
+                    st.markdown("**TikTok**")
+                    st.text(publish.tiktok_caption(P))
+        with cols[1]:
+            st.video(str(vpath))
+
+        # ---------- nơi đăng
+        st.markdown("##### 📤 Đăng lên đâu")
+        PLAT = {}
+        pcols = st.columns(2)
+        for col, plat in zip(pcols, publish.PLATFORMS):
+            S = P.setdefault(plat, {"on": True, "privacy": "public", "ai_label": plat == "tiktok"})
+            with col, st.container(border=True):
+                S["on"] = st.checkbox(f"**{publish.PLATFORMS[plat]}**", bool(S.get("on", True)), key=K(f"pub_{plat}_on"))
+                methods = list(publish.METHODS)
+                saved_m = config.get_setting(f"publish_method_{plat}", publish.M_BROWSER)
+                method = st.radio("Cách đăng", methods, index=methods.index(saved_m) if saved_m in methods else 0,
+                                  format_func=publish.METHODS.get, horizontal=True, key=f"pub_method_{plat}")
+                if method != saved_m:
+                    config.set_setting(f"publish_method_{plat}", method)
+                privs = list(publish.PRIVACY) if plat == "youtube" else ["public", "friends", "private"]
+                plabel = {**publish.PRIVACY, "friends": "Bạn bè (theo dõi nhau)"}
+                if method == publish.M_BROWSER and plat == "tiktok":
+                    S["privacy"] = "public"
+                    st.caption("Chế độ xem: Mọi người (mặc định của TikTok Studio).")
+                else:
+                    S["privacy"] = st.radio("Chế độ xem", privs, horizontal=True, format_func=plabel.get,
+                                            index=privs.index(S.get("privacy")) if S.get("privacy") in privs else 0,
+                                            key=K(f"pub_{plat}_priv"))
+                S["ai_label"] = st.checkbox(
+                    "Khai báo nội dung do AI tạo" if plat == "tiktok" else "Khai báo nội dung thay đổi / tổng hợp (AI trông như thật)",
+                    bool(S.get("ai_label")), key=K(f"pub_{plat}_ai"),
+                    help="TikTok yêu cầu gắn nhãn video AI trông như thật; YouTube yêu cầu khai báo nội dung tổng hợp "
+                         "dễ nhầm là thật (người thật, sự kiện thật). Hoạt hình / người que thì YouTube không bắt buộc.")
+                ok_m, msg_m = publish.method_status(plat, method)
+                st.markdown(("✅ " if ok_m else "⚪ ") + msg_m)
+                if method == publish.M_BROWSER:
+                    b = st.columns(2)
+                    if b[0].button("🔑 Đăng nhập", key=f"pub_login_{plat}",
+                                   help="Mở Edge bằng hồ sơ riêng của app. Đăng nhập xong thì ĐÓNG cửa sổ Edge đó."):
+                        try:
+                            publish.open_login(plat)
+                            st.info("Đăng nhập trong cửa sổ Edge vừa mở, xong thì đóng cửa sổ đó rồi bấm 🔍 Kiểm tra.")
+                        except Exception as e:
+                            st.error(str(e))
+                    if b[1].button("🔍 Kiểm tra", key=f"pub_check_{plat}"):
+                        with st.spinner("Đang mở ẩn trang tải lên..."):
+                            logged = publish.browser_check(plat, lambda m: None)
+                        config.set_setting(f"publish_login_{plat}", time.strftime("%d/%m %H:%M") if logged else "")
+                        st.rerun()
+                if plat == "tiktok" and S["on"] and not portrait:
+                    st.caption("⚠️ Video ngang 16:9: TikTok vẫn nhận nhưng hiện viền đen; nên xuất dọc 9:16.")
+                if plat == "youtube" and S["on"]:
+                    st.caption("Video dọc ≤ 3 phút được YouTube tự xếp vào Shorts." if portrait else
+                               "Video ngang: đăng như video thường.")
+            PLAT[plat] = (method, ok_m)
+
+        with st.expander("🔧 Cài đặt API chính thức (chỉ cần khi chọn 🔑 API)"):
+            st.markdown(
+                "**Lưu ý:** API của cả YouTube và TikTok **khoá video ở chế độ riêng tư** cho tới khi ứng dụng của bạn "
+                "qua vòng duyệt (audit). YouTube khoá vĩnh viễn video đã đăng lúc chưa duyệt; TikTok còn bắt tài khoản "
+                "phải để riêng tư. Muốn đăng công khai ngay thì dùng 🌐 Trình duyệt.")
+            a1, a2 = st.columns(2)
+            with a1:
+                st.markdown("**YouTube Data API v3**")
+                st.caption("1) console.cloud.google.com → tạo project → bật *YouTube Data API v3*. 2) *OAuth consent "
+                           "screen*: External, thêm email của bạn vào Test users (hoặc Publish app để token không hết hạn "
+                           "sau 7 ngày). 3) *Credentials* → Create OAuth client ID → **Desktop app** → tải file JSON lên "
+                           "đây. 4) Bấm Đăng nhập YouTube.")
+                up = st.file_uploader("File OAuth client (JSON)", type=["json"], key="pub_yt_client")
+                if up is not None and st.button("💾 Lưu file client", key="pub_yt_save"):
+                    try:
+                        publish.yt_save_client(up.getvalue())
+                        st.success("Đã lưu. Bấm Đăng nhập YouTube.")
+                    except Exception as e:
+                        st.error(str(e))
+                if st.button("🔐 Đăng nhập YouTube (API)", disabled=not publish.YT_CLIENT_FILE.exists(), key="pub_yt_conn"):
+                    try:
+                        with st.spinner("Cấp quyền trong trình duyệt vừa mở (tối đa 5 phút)..."):
+                            publish.yt_connect()
+                        st.success("Đã đăng nhập YouTube.")
+                    except Exception as e:
+                        st.error(f"Không đăng nhập được: {e}")
+            with a2:
+                st.markdown("**TikTok Content Posting API**")
+                st.caption("1) developers.tiktok.com → Manage apps → tạo app, nền tảng **Desktop**. 2) Thêm *Login Kit* "
+                           f"với Redirect URI `{publish.TT_REDIRECT}` và *Content Posting API* (bật Direct Post). "
+                           "3) Thêm tài khoản của bạn vào Sandbox / Target users. 4) Dán Client key + secret, Lưu, "
+                           "rồi Đăng nhập TikTok.")
+                ck = st.text_input("Client key", config.get_key(publish.TT_KEY), type="password", key="pub_tt_key")
+                cs = st.text_input("Client secret", config.get_key(publish.TT_SECRET), type="password", key="pub_tt_secret")
+                c = st.columns(2)
+                if c[0].button("💾 Lưu", key="pub_tt_save", disabled=not (ck.strip() and cs.strip())):
+                    config.save_key(publish.TT_KEY, ck)
+                    config.save_key(publish.TT_SECRET, cs)
+                    st.success("Đã lưu vào .env")
+                if c[1].button("🔐 Đăng nhập TikTok (API)", key="pub_tt_conn",
+                               disabled=not (config.get_key(publish.TT_KEY) and config.get_key(publish.TT_SECRET))):
+                    try:
+                        with st.spinner("Cấp quyền trong trình duyệt vừa mở (tối đa 5 phút)..."):
+                            publish.tt_connect()
+                            info = publish.tt_creator()
+                        st.success(f"Đã đăng nhập TikTok: {info.get('creator_nickname') or info.get('creator_username', '')}"
+                                   f" · được phép: {', '.join(info.get('privacy_level_options') or [])}")
+                    except Exception as e:
+                        st.error(f"Không đăng nhập được: {e}")
+
+        # ---------- đăng (1 click)
+        targets = [p for p in publish.PLATFORMS if P[p].get("on")]
+        mtime = int(vpath.stat().st_mtime)
+        posted = [r for r in D.get("published", []) if r.get("video") == str(vpath) and r.get("mtime") == mtime
+                  and r.get("platform") in targets]
+        not_ready = [publish.PLATFORMS[p] for p in targets if not PLAT[p][1]]
+        if not_ready:
+            st.warning("Chưa sẵn sàng: " + ", ".join(not_ready) + " (xem trạng thái ở từng ô bên trên).")
+        again = True
+        if posted:
+            st.warning("File này đã đăng lên " + ", ".join(sorted({publish.PLATFORMS[r['platform']] for r in posted}))
+                       + " rồi.")
+            again = st.checkbox("Vẫn đăng thêm lần nữa", key=K("pub_again"))
+        reviewed = st.checkbox("Tôi đã xem lại video ở bước 4 và muốn đăng", key=K("pub_reviewed"))
+        proj.save()
+        go = st.button("🚀 Đăng " + " + ".join(publish.PLATFORMS[p] for p in targets) if targets else "🚀 Đăng",
+                       type="primary", key=K("pub_go"),
+                       disabled=not targets or bool(not_ready) or not reviewed or not again or not P.get("title", "").strip())
+        if go:
+            log_box = st.empty()
+            for plat in targets:
+                method = PLAT[plat][0]
+                name = publish.PLATFORMS[plat]
+                try:
+                    res = publish.publish(plat, method, vpath, P, dict(P[plat]),
+                                          lambda m, n=name: log_box.info(f"{n}: {m}" if not m.startswith(n) else m),
+                                          proj.dir("output"))
+                    D.setdefault("published", []).append({
+                        "platform": plat, "method": method, "video": str(vpath), "mtime": mtime,
+                        "title": P.get("title", ""), "url": res.get("url", ""), "privacy": res.get("privacy", ""),
+                        "time": time.strftime("%Y-%m-%d %H:%M")})
+                    proj.save()
+                    st.success(f"✅ {name}: đã đăng" + (f" → {res['url']}" if res.get("url") else "")
+                               + (f" ({res['note']})" if res.get("note") else ""))
+                except Exception as e:
+                    st.error(f"❌ {name}: {e}")
+            log_box.empty()
+
+        if D.get("published"):
+            st.divider()
+            st.markdown("#### 🗂️ Đã đăng")
+            for r in reversed(D["published"][-20:]):
+                st.markdown(f"- {r['time']} · **{publish.PLATFORMS.get(r['platform'], r['platform'])}** "
+                            f"({publish.METHODS.get(r['method'], r['method'])}) · {r.get('title', '')} · "
+                            f"{Path(r['video']).name}" + (f" · [{r['url']}]({r['url']})" if r.get("url") else ""))
