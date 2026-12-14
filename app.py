@@ -1902,7 +1902,8 @@ with tabs[2]:
             def smooth_now(i: int, out: Path, log) -> str:
                 """Làm mượt clip vừa tạo (nội suy RIFE, như lúc xuất) để xem thử thấy ngay; lúc xuất dùng lại bản
                 này (cache theo nội dung clip). Trả đường dẫn bản đã làm mượt (tương đối), "" nếu không cần/không làm."""
-                if V["provider"] in ("motion", "demo") or not D.get("quality", {}).get("smooth", True)                         or not interp.status()[0]:
+                if (V["provider"] in ("motion", "demo") or not D.get("quality", {}).get("smooth", True)
+                        or not interp.status()[0]):
                     return ""
                 try:
                     target = output_fps(proj, extra=[media.video_info(out)[2]], skip=i)

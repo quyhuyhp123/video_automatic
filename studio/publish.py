@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -148,8 +149,6 @@ def open_login(platform: str) -> None:
 def _run_browser(job: dict, log: Log, timeout: int) -> dict:
     """Chạy studio.publish_browser ở tiến trình riêng (Playwright không chạy trong luồng của Streamlit), chuyển từng
     dòng nhật ký ra giao diện, đọc dòng RESULT cuối."""
-    import os
-
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     proc = subprocess.Popen([sys.executable, "-m", "studio.publish_browser", json.dumps(job, ensure_ascii=False)],
                             cwd=str(config.ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,

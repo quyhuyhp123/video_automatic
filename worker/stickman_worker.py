@@ -236,7 +236,6 @@ class Throttle:
         self._nvml = None
         self._src = None  # "nvml" | "nvidia-smi" | "" (không đọc được)
         self._cache: tuple[float, int | None, int | None] = (0.0, None, None)
-        self._stop: threading.Event | None = None
 
     # ---- cảm biến
     def _read(self) -> tuple[int | None, int | None]:

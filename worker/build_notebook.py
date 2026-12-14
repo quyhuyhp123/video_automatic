@@ -2,6 +2,7 @@
     python worker/build_notebook.py
 """
 import json
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -224,4 +225,5 @@ nb = {"cells": cells, "metadata": {"accelerator": "GPU", "colab": {"provenance":
       "nbformat": 4, "nbformat_minor": 0}
 out = HERE / "stickman_colab.ipynb"
 out.write_text(json.dumps(nb, ensure_ascii=False, indent=1), encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # cửa sổ lệnh tiếng Nhật/Trung (cp932...)
 print("Đã tạo", out)

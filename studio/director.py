@@ -12,8 +12,7 @@ import json
 from .base import ProviderError
 from .llm import LLMProvider, complete_json
 
-# nguồn video theo sức chuyển động
-STRONG = {"gflow", "omni", "veo", "sora", "fal", "replicate"}  # model lớn trên mây: chịu được hành động phức tạp
+# nguồn video theo sức chuyển động; nguồn khác (Flow, Veo, Sora, fal...) = model lớn trên mây → "strong"
 OPEN = {"colab", "local"}                                       # model mở trên GPU riêng: dễ méo khi cử động nhiều
 STILL = {"motion", "demo"}                                      # ảnh tĩnh + zoom/lia máy: không có chuyển động thật
 TIERS = {"auto": "🤖 Tự đoán theo nguồn video ở bước 2",
