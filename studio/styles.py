@@ -300,6 +300,32 @@ def open_model_prompt(style_anchor: str, character: str, visual: str, still: boo
     return " ".join(x for x in (head, scene, rest) if x) + tail
 
 
+def estimate_tokens(text: str) -> int:
+    """Ước lượng số token của bộ mã hoá chữ T5/CLIP (~1.35 token mỗi từ tiếng Anh, dấu câu tính riêng)."""
+    words = re.findall(r"[A-Za-z0-9']+", text)
+    return int(len(words) * 1.35 + len(re.findall(r"[^\w\s]", text)))
+
+
+def prompt_budget(provider: str, model: str, params: dict | None = None) -> int | None:
+    """Số token đầu tiên của prompt mà model mở trên worker THỰC SỰ đọc (phần sau bị bỏ). None = không giới hạn đáng kể
+    (Veo, Omni, Kling, Nano Banana… đọc hàng nghìn token)."""
+    if provider not in ("colab", "local", "colab_img", "local_img"):
+        return None
+    m = (model or "").lower()
+    if "ltx" in m:
+        return int((params or {}).get("max_seq") or 128)
+    if "wan" in m or "z-image" in m or "flux2" in m:  # UMT5 / Qwen3 (Z-Image, FLUX.2 klein) đọc 512 token
+        return 512
+    if "hunyuan" in m:  # Qwen2.5-VL: đọc prompt dài
+        return None
+    if "flux" in m:
+        return 256
+    if "sdxl" in m:
+        return 225  # CLIP 77 token × 3 đoạn (worker ghép prompt dài)
+    return None
+
+
 def is_long_prompt_model(model: str) -> bool:
     """Model ảnh đọc được prompt dài (bộ mã hoá T5): mô tả nhân vật đầy đủ, không cần ảnh tham chiếu."""
-    return "flux" in (model or "").lower()
+    m = (model or "").lower()
+    return "flux" in m or "z-image" in m

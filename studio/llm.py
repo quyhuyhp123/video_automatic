@@ -37,6 +37,11 @@ class LLMProvider(Provider):
         return False
 
     @property
+    def sees_video(self) -> bool:
+        """Xem được nguyên file video, nghe được cả tiếng. Mặc định: không."""
+        return False
+
+    @property
     def model(self) -> str:
         return self.setting("model")
 
@@ -44,6 +49,54 @@ class LLMProvider(Provider):
 # ---------------------------------------------------------------- CLI (gói đăng ký)
 MAX_ARG_PROMPT = 20000  # Windows giới hạn ~32k ký tự cho một dòng lệnh
 CLI_ENV = {"NODE_USE_SYSTEM_CA": "1"}  # để CLI viết bằng Node nhận chứng chỉ mạng công ty
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def task_file(n: int, src: Path | str, prefix: str = "file", default_ext: str = "") -> str:
+    """Tên gọn của file thứ n (từ 1) khi chép vào thư mục làm việc của CLI: file_01.png, file_02.mp4…"""
+    return f"{prefix}_{n:02d}{Path(src).suffix.lower() or default_ext}"
+
+
+def _stage(folder: Path, files: list, prefix: str = "file", default_ext: str = "") -> list[str]:
+    """Chép các file vào thư mục làm việc của CLI với tên gọn (task_file); trả về tên theo thứ tự."""
+    names = []
+    for n, src in enumerate(files, 1):
+        name = task_file(n, src, prefix, default_ext)
+        shutil.copyfile(src, folder / name)
+        names.append(name)
+    return names
+
+
+# mức suy nghĩ (reasoning effort): agy ghi trong tên model (gemini-4-neon-high), Codex đặt riêng (-c model_reasoning_effort)
+LEVELS = ("low", "medium", "high", "xhigh", "max", "ultra")
+LEVEL_LABEL = {"low": "Low – nhanh", "medium": "Medium", "high": "High", "xhigh": "XHigh", "max": "Max",
+               "ultra": "Ultra – chậm nhất"}
+CODEX_LEVELS = ["low", "medium", "high", "xhigh"]  # khi không đọc được danh mục model của Codex
+
+
+def split_level(model: str) -> tuple[str, str]:
+    """'gemini-4-neon-high' → ('gemini-4-neon', 'high'); model không ghi mức → (model, '')."""
+    base, _, lvl = model.rpartition("-")
+    return (base, lvl) if base and lvl in LEVELS else (model, "")
+
+
+def codex_catalog() -> dict[str, dict]:
+    """Model Codex đang cho dùng (Codex tự tải danh mục về $CODEX_HOME/models_cache.json khi chạy):
+    slug → {"name", "levels", "default"}. Bỏ model ẩn (visibility 'hide')."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        data = json.loads((home / "models_cache.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out = {}
+    for m in sorted(data.get("models") or [], key=lambda m: m.get("priority", 999)):
+        slug = m.get("slug")
+        if not slug or m.get("visibility") == "hide":
+            continue
+        levels = [x.get("effort") for x in m.get("supported_reasoning_levels") or [] if x.get("effort")]
+        out[slug] = {"name": m.get("display_name") or slug, "levels": levels or CODEX_LEVELS,
+                     "default": m.get("default_reasoning_level") or ""}
+    return out
 
 
 def find_exe(name: str) -> str | None:
@@ -82,6 +135,10 @@ class CLIProvider(LLMProvider):
     def sees_images(self) -> bool:
         return self.kind in ("claude", "codex", "agy", "gemini")
 
+    @property
+    def sees_video(self) -> bool:  # đã thử thật: Antigravity CLI xem được nguyên video và nghe được tiếng
+        return self.kind == "agy"
+
     def exe(self) -> str:
         name = self.exe_name
         extra: list[str] = []
@@ -99,9 +156,37 @@ class CLIProvider(LLMProvider):
     def login_command(self) -> list[str]:
         return [self.exe(), *self.login_args]
 
+    # ---------- chọn model theo dòng (Neon / Hydrogen / Carbon, GPT-6.2-Sol...) + mức suy nghĩ
+    @property
+    def has_levels(self) -> bool:
+        return self.kind in ("agy", "codex")
+
+    def families(self, models: list[str]) -> list[str]:
+        """Dòng model: agy gộp các mức của một model (gemini-4-neon-low/high → gemini-4-neon)."""
+        if self.kind == "agy":
+            return list(dict.fromkeys(split_level(m)[0] for m in models))
+        return list(models)
+
+    def model_levels(self, models: list[str], family: str) -> list[str]:
+        """Các mức suy nghĩ của một dòng model, từ nhanh đến kỹ."""
+        if self.kind == "agy":
+            found = {lvl for m in models for base, lvl in [split_level(m)] if base == family and lvl}
+            return [x for x in LEVELS if x in found]
+        if self.kind == "codex":  # chưa chọn model: mức vẫn áp cho model mặc định của Codex
+            return (codex_catalog().get(family) or {}).get("levels") or CODEX_LEVELS
+        return []
+
+    def family_label(self, family: str) -> str:
+        if self.kind == "codex":
+            name = (codex_catalog().get(family) or {}).get("name")
+            return f"{name}  ({family})" if name and name != family else family
+        return family
+
     def _build(self, prompt: str, workdir: Path, last_msg: Path | None,
-               images: list[str] | None = None) -> tuple[list[str], str | None]:
-        exe, model = self.exe(), self.model
+               images: list[str] | None = None, write: bool = False, model: str | None = None,
+               effort: str | None = None) -> tuple[list[str], str | None]:
+        exe, model = self.exe(), (self.model if model is None else model)
+        effort = self.setting("effort") if effort is None else effort
         images = images or []
         if images and self.kind == "gemini":  # Gemini CLI nạp file khi prompt có @đường-dẫn
             prompt += "\n\nReference images: " + " ".join("@" + i for i in images)
@@ -112,9 +197,13 @@ class CLIProvider(LLMProvider):
             return [exe, "-p", *(["--model", model] if model else []),
                     *(["--allowedTools", "Read"] if images else [])], prompt
         if self.kind == "codex":
+            if images:  # ảnh gửi kèm bằng -i: ghi tên theo thứ tự để prompt gọi được "ref_01", "image 2"...
+                prompt += "\n\nATTACHED IMAGES (in this order): " + ", ".join(Path(i).name for i in images)
             img_args = [a for i in images for a in ("-i", i)]
-            return [exe, "exec", "--skip-git-repo-check", *(["-m", model] if model else []), *img_args,
-                    "-o", str(last_msg), "-"], prompt
+            sandbox = ["--sandbox", "workspace-write"] if write else []  # việc cần ghi file kết quả (vd ảnh)
+            level = ["-c", f"model_reasoning_effort={effort}"] if effort in LEVELS else []
+            return [exe, "exec", "--skip-git-repo-check", *sandbox, *(["-m", model] if model else []), *level,
+                    *img_args, "-o", str(last_msg), "-"], prompt
         if self.kind in ("agy", "gemini"):  # nhận prompt làm tham số sau -p
             if len(prompt) > MAX_ARG_PROMPT:  # prompt quá dài cho dòng lệnh → ghi ra file cho CLI tự đọc
                 (workdir / "prompt.md").write_text(prompt, encoding="utf-8")
@@ -131,11 +220,7 @@ class CLIProvider(LLMProvider):
         # mỗi lần gọi một thư mục riêng: nhiều việc chạy song song (vd AI chấm nhiều ảnh) không xoá ảnh của nhau
         imgdir = workdir / f"refimg_{uuid.uuid4().hex[:8]}"
         imgdir.mkdir(parents=True, exist_ok=True)
-        names = []
-        for n, src in enumerate(images, 1):  # chép vào thư mục làm việc của CLI, đặt tên ngắn gọn
-            dst = imgdir / f"ref_{n:02d}{Path(src).suffix.lower() or '.jpg'}"
-            shutil.copyfile(src, dst)
-            names.append(f"{imgdir.name}/{dst.name}")
+        names = [f"{imgdir.name}/{x}" for x in _stage(imgdir, images, "ref", ".jpg")]
         try:
             return self.complete(prompt, timeout=timeout, images=names)
         finally:
@@ -144,8 +229,32 @@ class CLIProvider(LLMProvider):
     def complete(self, prompt: str, timeout: int = 900, images: list[str] | None = None) -> str:
         workdir = PROJECTS_DIR / ".llm_workdir"
         workdir.mkdir(exist_ok=True)
+        return self._run(prompt, workdir, images, timeout)
+
+    def run_task(self, prompt: str, files: list[Path], timeout: int = 1200, write: bool = False,
+                 model: str | None = None, effort: str | None = None) -> tuple[str, Path]:
+        """Chạy CLI trong một thư mục riêng có sẵn các file (ảnh, video, âm thanh) đặt tên gọn file_01…; CLI đọc
+        chúng bằng công cụ của nó và có thể ghi file kết quả vào đó (write=True). Trả (câu trả lời, thư mục):
+        người gọi lấy file kết quả rồi tự xoá thư mục."""
+        task = PROJECTS_DIR / ".llm_workdir" / f"task_{uuid.uuid4().hex[:8]}"
+        task.mkdir(parents=True)
+        prompt = prompt.replace("<TASK_DIR>", str(task.resolve()))  # đường dẫn tuyệt đối (Codex image_gen cần)
+        names = _stage(task, files)
+        images = [x for x in names if Path(x).suffix in IMAGE_EXT]
+        others = [x for x in names if x not in images]
+        if others:  # video / âm thanh: chỉ CLI tự mở file được (Antigravity, Gemini CLI)
+            prompt += ("\n\nMEDIA FILES: open each of these files in the current working directory with your tools "
+                       "(watch the video frames AND listen to the audio track) before answering: " + ", ".join(others))
+        try:
+            return self._run(prompt, task, images, timeout, write=write, model=model, effort=effort), task
+        except Exception:
+            shutil.rmtree(task, ignore_errors=True)
+            raise
+
+    def _run(self, prompt: str, workdir: Path, images: list[str] | None, timeout: int, write: bool = False,
+             model: str | None = None, effort: str | None = None) -> str:
         last_msg = Path(tempfile.mkstemp(suffix=".txt", dir=workdir)[1]) if self.kind == "codex" else None
-        cmd, stdin = self._build(prompt, workdir, last_msg, images)
+        cmd, stdin = self._build(prompt, workdir, last_msg, images, write=write, model=model, effort=effort)
         try:
             r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=timeout, cwd=workdir, creationflags=_NO_WINDOW,
@@ -176,6 +285,8 @@ class CLIProvider(LLMProvider):
             r = subprocess.run([self.exe(), "models"], capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=120, creationflags=_NO_WINDOW, env={**os.environ, **CLI_ENV})
             return [ln.split("\t")[0].strip() for ln in r.stdout.splitlines() if "\t" in ln]
+        if self.kind == "codex":
+            return list(codex_catalog())
         return []
 
     def test(self):
@@ -303,11 +414,13 @@ LLM_PROVIDERS: list[LLMProvider] = [
                 settings=[MODEL], kind="claude", exe_name="claude", login_args=["auth", "login"],
                 install="npm install -g @anthropic-ai/claude-code"),
     CLIProvider("codex_cli", "Codex CLI (ChatGPT Plus)",
-                "Dùng gói ChatGPT Plus/Pro, không cần API key.",
+                "Dùng gói ChatGPT Plus/Pro, không cần API key. Chọn dòng model (GPT-6.2-Sol, 6.1, 6, 5.6...) và "
+                "mức suy nghĩ: viết kịch bản nên dùng High.",
                 settings=[MODEL], kind="codex", exe_name="codex", login_args=["login"],
                 install="npm install -g @openai/codex"),
     CLIProvider("agy_cli", "Antigravity CLI (agy)",
-                "Dùng tài khoản Google Antigravity: có Gemini, Claude và GPT theo hạn mức của tài khoản.",
+                "Dùng tài khoản Google Antigravity: có Gemini (Neon, Hydrogen, Carbon), Claude và GPT theo hạn mức của "
+                "tài khoản. Chọn dòng model rồi chọn mức suy nghĩ (Low nhanh … XHigh kỹ nhất).",
                 settings=[MODEL], kind="agy", exe_name="agy", login_args=[],
                 install="irm https://antigravity.google/cli/install.ps1 | iex   (PowerShell)"),
     CLIProvider("gemini_cli", "Gemini CLI", "Dùng tài khoản Google.", settings=[MODEL], kind="gemini",

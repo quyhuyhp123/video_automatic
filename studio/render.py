@@ -8,12 +8,13 @@ import wave
 from pathlib import Path
 from typing import Callable
 
-from . import media, upscale
+from . import interp, media, upscale
 from .base import ProviderError
-from .project import Project
+from .project import Project, active_shots
 from .tts import NO_SPACE_LANGS, TTSProvider, split_sentences, synth_scene
 
-FPS = 30
+FPS = 30  # nhịp khung hình khi có clip làm từ ảnh tĩnh (zoom/lia máy) hoặc demo
+AI_FPS = 24  # video AI (LTX, Wan 2.2, Veo, Omni...) ra 24 khung/giây: xuất đúng 24, không nhân đôi khung hình lệch nhịp
 ISO639_2 = {"vi": "vie", "en": "eng", "zh": "zho", "ja": "jpn", "ko": "kor", "th": "tha", "id": "ind", "fr": "fra",
             "de": "deu", "es": "spa", "pt": "por", "it": "ita", "ru": "rus", "tr": "tur", "hi": "hin", "ar": "ara"}
 FONTS = {"zh": "Microsoft YaHei", "ja": "Yu Gothic", "ko": "Malgun Gothic", "th": "Leelawadee UI", "hi": "Nirmala UI"}
@@ -23,6 +24,20 @@ Log = Callable[[str], None]
 
 def frame_size(aspect: str, res: int = 720) -> tuple[int, int]:
     return upscale.frame_size(aspect, res)
+
+
+def output_fps(proj: Project, extra: list[float] | None = None, skip: int | None = None) -> int:
+    """24 nếu mọi clip đều là video ≤ 25 khung/giây (giống Veo/Flow: giữ nguyên nhịp của model), không thì 30.
+    extra/skip: tính trước cho clip vừa tạo của cảnh `skip` (chưa ghi vào dự án) có fps trong `extra`."""
+    rates = list(extra or [])
+    for k, s in enumerate(proj.scenes):
+        clip = proj.path / s["clip"] if s.get("clip") and k != skip else None
+        if clip and clip.exists():
+            try:
+                rates.append(media.video_info(clip)[2])
+            except media.MediaError:
+                pass
+    return AI_FPS if rates and max(rates) <= 25.5 else FPS
 
 
 def _spread(text: str, lang: str, start: float, end: float) -> list[dict]:
@@ -106,26 +121,59 @@ def _safe_name(text: str) -> str:
     return re.sub(r'[\\/:*?"<>|\s]+', "_", text).strip("_")[:50] or "video"
 
 
+def sfx_track(scenes: list[dict], clip_durs: list[float], lengths: list[float], files: dict, volume: float,
+              out: Path, log: Log) -> Path | None:
+    """Rãnh tiếng động từ thư viện âm thanh của tài liệu: mỗi shot ghi {"id", "at"} (giây tính từ đầu shot).
+    Shot thứ j của cảnh bắt đầu ở j × (độ dài clip / số shot) – đúng cách make_clip chia thời lượng cho các shot."""
+    if not files or volume <= 0:
+        return None
+    events, offset = [], 0.0
+    for i, sc in enumerate(scenes):
+        shots = active_shots(sc.get("shots") or [])
+        per = clip_durs[i] / max(1, len(shots))
+        for j, sh in enumerate(shots):
+            for f in sh.get("sfx") or []:
+                p = files.get(f.get("id")) if isinstance(f, dict) else None
+                if not p:
+                    continue
+                try:
+                    at = min(max(0.0, float(f.get("at", 0))), max(0.0, per - 0.1))
+                except (TypeError, ValueError):
+                    at = 0.0
+                t = offset + j * per + at
+                if t < offset + lengths[i] - 0.05:
+                    events.append((Path(p), t, volume))
+        offset += lengths[i]
+    if not events:
+        return None
+    log(f"Đặt {len(events)} tiếng động từ thư viện âm thanh vào đúng shot")
+    return media.place_sounds(out, sum(lengths), events)
+
+
 def render_language(proj: Project, lang: str, voice_on: bool, subs_mode: str,
                     tts_provider: TTSProvider | None, log: Log, audio: dict | None = None,
                     quality: dict | None = None, sub_langs: list[str] | None = None) -> dict:
     """audio: {"music": đường dẫn nhạc nền | "", "music_volume": 0..1, "ducking": bool,
-               "keep_clip_audio": bool, "clip_volume": 0..1}
-    quality: {"res": 720 | 1080 | 1440 | 2160, "method": upscale.M_*, "sharpen": 0..100}
+               "keep_clip_audio": bool, "clip_volume": 0..1,
+               "sfx_files": {id âm thanh: đường dẫn} (thư viện của tài liệu), "sfx_volume": 0..1}
+    quality: {"res": 720 | 1080 | 1440 | 2160, "method": upscale.M_*, "sharpen": 0..100,
+              "smooth": bool (nội suy khung hình RIFE cho clip ít khung/giây hơn video xuất)}
     sub_langs: ngôn ngữ phụ đề (mặc định = ngôn ngữ giọng đọc). In cứng: tối đa 2 (thứ hai nằm trên đầu khung hình)."""
     audio, quality = audio or {}, quality or {}
     res = int(quality.get("res", 720))
     method = quality.get("method", upscale.M_FAST)
     sharpen = int(quality.get("sharpen", 0))
+    smooth = bool(quality.get("smooth"))
     sub_langs = list(dict.fromkeys(sub_langs if sub_langs is not None else [lang]))
     if subs_mode == SUBS_NONE or not sub_langs:
         subs_mode, sub_langs = SUBS_NONE, []
-    srt_langs = sub_langs or [lang]  # file .srt riêng luôn được xuất
+    # file .srt riêng luôn được xuất khi có lời đọc; không lồng tiếng + không phụ đề thì không cần lời thoại
+    srt_langs = sub_langs or ([lang] if voice_on else [])
     scenes = proj.scenes
     missing = [i + 1 for i, s in enumerate(scenes) if not s.get("clip") or not (proj.path / s["clip"]).exists()]
     if missing:
         raise ProviderError(f"Các cảnh chưa có clip: {missing}. Hãy tạo video ở bước 2 trước.")
-    for l in dict.fromkeys([lang, *srt_langs]):
+    for l in dict.fromkeys(([lang] if voice_on else []) + srt_langs):
         if any(not s.get("narration", {}).get(l, "").strip() for s in scenes):
             raise ProviderError(f"Chưa có lời thoại tiếng '{l}' cho mọi cảnh. Hãy dịch ở bước 3.")
 
@@ -133,13 +181,14 @@ def render_language(proj: Project, lang: str, voice_on: bool, subs_mode: str,
     w, h = frame_size(aspect, res)
     work = proj.dir("work", lang)
     clip_durs = [media.duration(proj.path / s["clip"]) for s in scenes]
+    fps = output_fps(proj)
 
     # 1) giọng đọc + độ dài từng cảnh
     tts = tts_for_language(proj, lang, tts_provider, log) if voice_on else None
     lengths = []
     for i, sc in enumerate(scenes):
         L = max(tts[i]["duration"] + 0.5, 2.0) if tts else clip_durs[i]
-        lengths.append(round(L * FPS) / FPS)
+        lengths.append(round(L * fps) / fps)
     cues_by: dict[str, list[dict]] = {l: [] for l in srt_langs}
     offset = 0.0
     for i, sc in enumerate(scenes):
@@ -154,10 +203,17 @@ def render_language(proj: Project, lang: str, voice_on: bool, subs_mode: str,
         offset += lengths[i]
 
     # 2) hình: tăng độ nét / độ phân giải, rồi cắt/kéo dài từng clip cho khớp độ dài cảnh
-    log(f"[{lang}] Chất lượng hình: {upscale.RESOLUTIONS.get(res, res)} · {upscale.METHODS.get(method, method)}")
+    log(f"[{lang}] Chất lượng hình: {upscale.RESOLUTIONS.get(res, res)} · {upscale.METHODS.get(method, method)} · {fps} fps")
     segs = []
     for i, sc in enumerate(scenes):
-        src = upscale.hd_clip(proj, i, sc, aspect, res, method, lambda m: log(f"[{lang}] {m}"))
+        base = None  # làm mượt (nội suy) trước khi phóng to: khung nhỏ → nhanh hơn
+        if smooth and upscale.still_source(proj, i, sc) is None:
+            try:
+                base = interp.smooth_clip(proj.path / sc["clip"], fps, proj.dir("hd"),
+                                          lambda m: log(f"[{lang}] Cảnh {i + 1}: {m}"))
+            except Exception as e:  # thiếu gói/model, card đồ hoạ lỗi… → vẫn xuất bằng clip gốc
+                log(f"[{lang}] ⚠️ Cảnh {i + 1}: không làm mượt được ({str(e)[:200]}); dùng clip gốc.")
+        src = upscale.hd_clip(proj, i, sc, aspect, res, method, lambda m: log(f"[{lang}] {m}"), fps=fps, clip=base)
         log(f"[{lang}] Xử lý hình cảnh {i + 1}/{len(scenes)} ({lengths[i]:.1f}s)")
         seg = work / f"seg_{i + 1:02d}.mp4"
         pad = max(0.0, lengths[i] - media.duration(src)) + 0.1
@@ -168,8 +224,8 @@ def render_language(proj: Project, lang: str, voice_on: bool, subs_mode: str,
             fit = f"scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black"
         media.ffmpeg(["-i", str(src), "-vf",
                       f"{fit},setsar=1{upscale.sharpen_filter(sharpen)},"
-                      f"fps={FPS},tpad=stop_mode=clone:stop_duration={pad:.2f}",
-                      "-frames:v", str(int(round(lengths[i] * FPS))), "-an", *upscale.encode_args(res), str(seg)])
+                      f"fps={fps},tpad=stop_mode=clone:stop_duration={pad:.2f}",
+                      "-frames:v", str(int(round(lengths[i] * fps))), "-an", *upscale.encode_args(res), str(seg)])
         segs.append(seg)
     (work / "list.txt").write_text("".join(f"file '{s.name}'\n" for s in segs), encoding="utf-8")
     log(f"[{lang}] Nối {len(segs)} cảnh")
@@ -192,13 +248,15 @@ def render_language(proj: Project, lang: str, voice_on: bool, subs_mode: str,
                  for i, sc in enumerate(scenes)]
         clip_audio = work / "clip_audio.wav"
         _concat_wavs(parts, clip_audio)
+    sfx = sfx_track(scenes, clip_durs, lengths, audio.get("sfx_files") or {}, float(audio.get("sfx_volume", 0.8)),
+                    work / "sfx.wav", lambda m: log(f"[{lang}] {m}"))
     music = Path(audio["music"]) if audio.get("music") and Path(audio["music"]).exists() else None
-    if music or clip_audio:
-        log(f"[{lang}] Trộn âm thanh" + (" + nhạc nền" if music else ""))
+    if music or clip_audio or sfx:
+        log(f"[{lang}] Trộn âm thanh" + (" + tiếng động" if sfx else "") + (" + nhạc nền" if music else ""))
     final_audio = media.mix_audio(work / "final_audio.wav", sum(lengths), voice=narration, clip_audio=clip_audio,
                                   clip_volume=float(audio.get("clip_volume", 0.5)), music=music,
                                   music_volume=float(audio.get("music_volume", 0.12)),
-                                  ducking=bool(audio.get("ducking", True)))
+                                  ducking=bool(audio.get("ducking", True)), sfx=sfx)
 
     # 4) phụ đề: mỗi ngôn ngữ một file .srt (mốc thời gian theo lời đọc của ngôn ngữ giọng)
     portrait = aspect == "9:16"
@@ -217,7 +275,8 @@ def render_language(proj: Project, lang: str, voice_on: bool, subs_mode: str,
     if sub_langs and sub_langs != [lang]:
         suffix += "_sub-" + "-".join(sub_langs)
     suffix += upscale.RES_SUFFIX.get(res, f"_{res}p")
-    out = out_dir / f"{base}_{lang}{suffix}.mp4"
+    tag = f"_{lang}" if voice_on or sub_langs else ""  # không lời đọc, không phụ đề: tên file không có ngôn ngữ
+    out = out_dir / f"{base}{tag}{suffix}.mp4"
     args = ["-i", str(work / "video.mp4")]
     if final_audio:
         args += ["-i", str(final_audio)]
@@ -253,8 +312,8 @@ def render_language(proj: Project, lang: str, voice_on: bool, subs_mode: str,
         dst = out_dir / f"{out.stem}.{l}.srt"
         shutil.copyfile(f, dst)
         srts[l] = str(dst)
-    result = {"video": str(out), "srt": next(iter(srts.values())), "srts": srts, "burned": subs_mode == SUBS_BURN,
+    result = {"video": str(out), "srt": next(iter(srts.values()), ""), "srts": srts, "burned": subs_mode == SUBS_BURN,
               "seconds": round(sum(lengths), 1), "size": f"{w}×{h}"}
-    proj.data["outputs"][f"{lang}{suffix}"] = result
+    proj.data["outputs"][f"{lang if tag else 'video'}{suffix}"] = result
     proj.save()
     return result

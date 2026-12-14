@@ -9,3 +9,9 @@ music/
 stickman_jobs/
 *.pyc
 .llm_workdir/
+skills/
+*.part
+.publish_browser/
+.youtube_client.json
+.youtube_token.json
+.tiktok_token.json

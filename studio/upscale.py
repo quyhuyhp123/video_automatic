@@ -188,9 +188,11 @@ def plan(proj, res: int, method: str) -> dict:
     return {"stills": stills, "videos": videos, "ai_seconds": secs}
 
 
-def hd_clip(proj, i: int, sc: dict, aspect: str, res: int, method: str, log: Log) -> Path:
-    """Trả về clip của cảnh đã ở (hoặc gần) độ phân giải đích. Có cache trong thư mục hd/ của dự án."""
-    clip = proj.path / sc["clip"]
+def hd_clip(proj, i: int, sc: dict, aspect: str, res: int, method: str, log: Log, fps: int = 30,
+            clip: Path | None = None) -> Path:
+    """Trả về clip của cảnh đã ở (hoặc gần) độ phân giải đích. Có cache trong thư mục hd/ của dự án.
+    clip: dùng bản này thay cho clip gốc của cảnh (vd bản đã làm mượt bằng interp.smooth_clip)."""
+    clip = clip or proj.path / sc["clip"]
     w, h = frame_size(aspect, res)
     still = still_source(proj, i, sc)
     if res <= 720 and method == M_FAST:
@@ -210,12 +212,13 @@ def hd_clip(proj, i: int, sc: dict, aspect: str, res: int, method: str, log: Log
                 if not img.exists():
                     log(f"Cảnh {i + 1}: AI phóng to ảnh khung hình ({fw}×{fh})…")
                     ai_image(frame, img, model)
-        key = hashlib.sha1(f"{_fhash(img)}|{motion}|{w}x{h}|{media.duration(clip):.2f}".encode()).hexdigest()[:12]
+        key = hashlib.sha1((f"{_fhash(img)}|{motion}|{w}x{h}|{media.duration(clip):.2f}"
+                            + (f"|{fps}" if fps != 30 else "")).encode()).hexdigest()[:12]
         out = hd / f"scene_{sc['id']}_{key}.mp4"
         if not out.exists():
             log(f"Cảnh {i + 1}: dựng lại chuyển động ở {w}×{h}…")
             tmp = out.with_name(out.stem + ".part.mp4")
-            media.ken_burns(img, tmp, media.duration(clip), w, h, motion, crf=crf_for(res))
+            media.ken_burns(img, tmp, media.duration(clip), w, h, motion, fps=fps, crf=crf_for(res))
             tmp.replace(out)
         return out
     # video thật + AI: phóng to từng khung hình gấp 2 (model hoạt hình nhanh), phần còn lại Lanczos lúc ghép

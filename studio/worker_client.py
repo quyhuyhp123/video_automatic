@@ -97,3 +97,18 @@ def run_job(url: str, token: str, job: dict, log: Callable[[str], None]) -> byte
     if r.status_code >= 400:
         raise ProviderError(http_error(r))
     return r.content
+
+
+_INFO: dict[str, tuple[float, dict]] = {}
+
+
+def info(url: str, token: str, ttl: float = 300) -> dict:
+    """/health của worker, nhớ `ttl` giây theo URL: khả năng từng model (caps, image_caps, features) mà không hỏi lại
+    cho từng ảnh / từng clip. Không hỏi được thì trả {} (người gọi dùng quy tắc theo tên model như worker cũ)."""
+    hit = _INFO.get(url)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    ok, _, data = health(url, token)
+    if ok:
+        _INFO[url] = (time.time(), data)
+    return data if ok else {}
