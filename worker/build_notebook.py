@@ -45,6 +45,11 @@ nhiều nhân vật, hành động, bối cảnh) hoặc SDXL, và **tạo video
   mỗi cảnh tối đa 5 giây). Model (~34 GB) được tải trước trong nền ngay sau FLUX; clip Wan đầu tiên còn phải nạp
   model thêm vài phút. Trên L4 chạy được nhưng chậm hơn G4 nhiều.
   Wan 2.2 5B chỉ nhận ảnh đầu (không có ảnh cuối / nối dài 17 khung): nên đặt 'Độ dài mỗi shot' ≤ 5 giây ở bước 1.
+- **GPU ≥ 16 GB + RAM ≥ 28 GB (L4/G4/A100/H100)**: có `wan2.2-i2v-a14b-480p-fast` / `wan2.2-i2v-a14b-720p-fast`
+  (Wan 2.2 14B chưng cất 4 bước, dạng GGUF): chuyển động và giữ dáng nhân vật tốt nhất trong các model mở ở đây, nhận
+  **ảnh đầu + ảnh cuối**. Tải ~31 GB khi chọn lần đầu (KHÔNG tải trước). Có cả `hunyuanvideo1.5-i2v-480p-distilled`.
+- **RAM ≥ 20 GB**: thêm model ảnh `z-image-turbo` (ảnh đẹp, 9 bước) và `flux2-klein-4b` (vẽ theo **nhiều ảnh tham
+  chiếu** để giữ nhân vật). Colab T4 miễn phí (RAM 12.7 GB) không hiện các model này.
 - GPU ≥ 40 GB còn hiện thêm `wan2.1-i2v-14b-480p` / `-fast`: rất nặng (~90 GB), KHÔNG tải trước, chỉ tải khi bạn chọn.
 - GPU ≥ 40 GB (nên dùng A100 80 GB / H100) còn có `wan2.1-flf2v-14b-720p`: Wan 14B **ảnh đầu + ảnh cuối** 1280×720,
   rất nặng (~80 GB tải về, mỗi clip lâu), KHÔNG tải trước.
@@ -65,7 +70,8 @@ if vram_gb >= 20 and free_gb < 100:
     print("⚠️ GPU đủ cho Wan 2.2 5B nhưng ổ đĩa có thể không đủ (Wan ~34 GB + FLUX/LTX/SDXL ~60 GB).")
 '''),
     md("### ② Cài thư viện (khoảng 1 phút)"),
-    code("!pip -q install -U diffusers transformers accelerate bitsandbytes peft sentencepiece protobuf ftfy imageio imageio-ffmpeg"),
+    code("!pip -q install -U diffusers transformers accelerate bitsandbytes gguf peft sentencepiece protobuf ftfy imageio "
+         "imageio-ffmpeg nvidia-ml-py"),
     md("### Mã của worker (không cần sửa)"),
     code("%%writefile stickman_worker.py\n" + worker_src),
     md("### ③ Khởi động worker + đường hầm → lấy URL và TOKEN"),
@@ -75,7 +81,9 @@ import json, os, re, secrets, subprocess, sys, threading, time, urllib.request
 subprocess.run("pkill -f stickman_worker.py; pkill -f 'cloudflared tunnel'", shell=True)  # chạy lại ô này: tắt bản cũ
 time.sleep(1)
 TOKEN = secrets.token_urlsafe(16)
-worker = subprocess.Popen([sys.executable, "stickman_worker.py", "--port", "8000", "--token", TOKEN],
+# Colab: GPU thuê theo giờ → chạy hết công suất (--max-load 100), không chờ nguội (--max-temp 0)
+worker = subprocess.Popen([sys.executable, "stickman_worker.py", "--port", "8000", "--token", TOKEN,
+                           "--max-load", "100", "--max-temp", "0"],
                           stdout=open("worker.log", "w"), stderr=subprocess.STDOUT)
 
 # Tải trước trong nền để việc đầu tiên nhanh hơn: T5 dùng chung + FLUX (ảnh) → LTX (video) → SDXL (ảnh, dự phòng).

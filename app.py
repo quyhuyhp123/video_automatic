@@ -29,7 +29,7 @@ from studio.project import Project, active_shots, list_projects
 from studio.render import SUBS_BURN, SUBS_NONE, SUBS_SOFT, render_language
 from studio.script import MAX_SHOTS, generate_script, parse_sfx, shots_per_scene, translate
 from studio.image import (IMAGE_PROVIDERS, CLIImage, cast_text, character_portrait_prompt, character_sheet_prompt, end_visual,
-                          endframe_prompt, keyframe_prompt, uses_ref_image)
+                          endframe_prompt, keyframe_prompt)
 from studio.styles import (RANDOM_MODES, STYLES, build_prompt, estimate_tokens, is_long_prompt_model, open_model_prompt,
                            pick_random, prompt_budget)
 from studio import reference as refm
@@ -56,8 +56,10 @@ MODEL_PREFS = {  # model mặc định gợi ý sau khi kết nối (nếu có t
     "gemini_api": ["flash", "pro"], "fal": ["kling-video/v3/standard/text-to-video", "kling", "seedance", "veo3.1/fast"],
     "veo": ["fast", "veo"], "omni": ["gemini-omni-1.2-flash", "omni"], "sora": ["sora-2"], "gemini_tts": ["flash", "tts"],
     "gemini_img": ["flash-image", "image"], "fal_img": ["nano-banana/edit", "/edit"], "openai_img": ["gpt-image"],
-    "colab": ["ltx-video-i2v", "ltx-video"], "local": ["ltx-video-i2v", "ltx-video"],
-    "colab_img": ["flux", "sdxl"], "local_img": ["flux", "sdxl"],
+    "colab": ["wan2.2-i2v-a14b-480p", "hunyuanvideo1.5", "ltx-video-i2v", "ltx-video"],
+    "local": ["wan2.2-i2v-a14b-480p", "hunyuanvideo1.5", "ltx-video-i2v", "ltx-video"],
+    "colab_img": ["flux2-klein-4b", "z-image-turbo", "flux-schnell", "sdxl"],
+    "local_img": ["flux2-klein-4b", "z-image-turbo", "flux-schnell", "sdxl"],
     "agy_img": ["neon-low", "flash", "-low"], "agy_cli": ["neon-high", "pro-high", "neon"],
     "gflow": ["omni-1.2-flash", "veo-lite"], "gflow_img": ["nano2"],
 }
@@ -1468,7 +1470,9 @@ with tabs[2]:
                         elif I["provider"] in PLAN_IMG:
                             st.caption("Vẽ bằng công cụ tạo ảnh có sẵn trong gói đăng ký: không tính tiền theo ảnh, "
                                        "mỗi ảnh ~1–2 phút. Nhận nhiều ảnh mẫu cùng lúc (nhân vật + phong cách).")
-                if CAST_IMG and I["provider"] not in MULTI_REF_IMG:
+                # worker có model vẽ theo nhiều ảnh mẫu (FLUX.2 klein): giữ nhân vật như Nano Banana
+                worker_multi = I["provider"] in LINKED and bool(imodel) and ip.ref_cap(imodel) > 1
+                if CAST_IMG and I["provider"] not in MULTI_REF_IMG and not worker_multi:
                     better = next((IMG[x].label for x in PLAN_IMG if is_ok(x)), None)
                     st.warning("⚠️ Nguồn ảnh này " + ("chỉ nhận 1 ảnh mẫu (SDXL) hoặc không nhận ảnh mẫu (FLUX)"
                                                       if I["provider"] in LINKED else "không nhận ảnh mẫu") +
@@ -1478,7 +1482,7 @@ with tabs[2]:
                                 "theo gói, nhận ảnh của từng nhân vật nên vẽ giống video gốc."))
                 worker_img = I["provider"] in LINKED
                 long_prompt = worker_img and is_long_prompt_model(imodel)  # FLUX: prompt dài, không ảnh tham chiếu
-                ref_ok = not worker_img or uses_ref_image(imodel)
+                ref_ok = not worker_img or (bool(imodel) and ip.ref_cap(imodel) > 0)
                 # AI chấm ảnh: mặc định mô hình ở bước 1, đổi được (vd vẽ bằng Antigravity, chấm bằng Codex)
                 qa_ids = [p.pid for p in LLM_PROVIDERS if p.available and is_ok(p.pid) and p.sees_images]
                 want_qa = st.session_state.get(K("iqallm"), I.get("qa_llm") or D.get("llm"))
@@ -1571,12 +1575,13 @@ with tabs[2]:
                                                key=K("useref"), disabled=not (char_path or cast_mode) or not ref_ok)
                     use_ref = bool(I["use_ref"] and (char_path or cast_mode) and ref_ok)
                     if not ref_ok:
-                        st.caption("ℹ️ FLUX không nhận ảnh tham chiếu: nhân vật được giữ giống nhau nhờ mô tả nhân vật "
+                        st.caption(f"ℹ️ {imodel or 'Model này'} không nhận ảnh tham chiếu: nhân vật được giữ giống nhau nhờ mô tả nhân vật "
                                    "đầy đủ (bước 1) đưa vào prompt mọi cảnh.")
                     elif cast_mode and use_ref:
                         st.caption(f"Mỗi shot gửi kèm ảnh của tối đa {MAX_CAST_REFS} nhân vật có trong shot đó, đặt tên "
                                    "từng ảnh trong prompt (ảnh 1 là ai, ảnh 2 là ai…)."
-                                   + (" Worker SDXL chỉ dùng được ảnh đầu tiên." if worker_img else ""))
+                                   + (" Worker SDXL chỉ dùng được ảnh đầu tiên." if worker_img and not worker_multi
+                                      else ""))
                     use_style = False
                     if style_refs and ref_ok:
                         I["use_style_refs"] = st.checkbox(f"Gửi kèm {len(style_refs)} ảnh mẫu phong cách từ tài liệu tham khảo",
@@ -1608,7 +1613,7 @@ with tabs[2]:
                         start = shot_frame(i, j, "start") if end else None
                         visual = end_visual(sh.get("end", ""), sh["prompt"]) if end else sh["prompt"]
                         first = [start] if start else []  # ảnh cuối: ảnh đầu của shot là ảnh tham chiếu thứ nhất
-                        if worker_img:  # model mở trên worker: cảnh + hành động lên đầu; FLUX: mô tả nhân vật đầy đủ.
+                        if worker_img and not worker_multi:  # model mở: cảnh + hành động lên đầu; FLUX: tả đủ nhân vật.
                             # Không nhận ảnh khung hình làm tham chiếu: ảnh cuối vẽ cùng seed với ảnh đầu
                             pr = open_model_prompt(D["style_anchor"], "" if cast_mode else D["character"],
                                                    with_characters(visual, char_txt) if cast_mode and pairs else visual,

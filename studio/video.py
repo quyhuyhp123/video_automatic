@@ -910,15 +910,24 @@ class WorkerProvider(VideoProvider):
         ok, msg, info = worker_client.health(self._url(), self._token(), colab=self.pid == "colab")
         return ok, msg, info.get("models", [])
 
+    def _caps(self, model: str) -> dict:
+        """Khả năng của model do worker báo (v8+): end_image, cond_video, steps, max_steps, max_seconds…"""
+        return (worker_client.info(self._url(), self._token()).get("caps") or {}).get(model) or {}
+
     def schema(self, model):
-        return {"duration": {"type": "integer", "minimum": 2, "maximum": 5 if "wan" in model else 6},  # Wan: 81 frame/16fps
+        caps = self._caps(model)
+        top = caps.get("max_seconds") or (5 if "wan" in model else 6)  # Wan: 81 frame/16fps
+        return {"duration": {"type": "integer", "minimum": 2, "maximum": int(top)},
                 "aspect_ratio": {"enum": ["16:9", "9:16"]},
-                "steps": {"type": "integer", "minimum": 2, "maximum": 60}}
+                "steps": {"type": "integer", "minimum": 2, "maximum": int(caps.get("max_steps") or 60)}}
 
     def default_params(self, model, aspect, seconds):
-        # Wan image-to-video (2.2 TI2V 5B, 2.1 I2V 14B) và LTX 0.9.5: 40 bước; bản -fast (LoRA lightx2v) chỉ chạy
-        # đúng 4 bước; còn lại (gồm Wan FLF2V 14B 720P rất nặng): 30 bước
-        if model.endswith("-fast"):
+        # worker v8 báo số bước mặc định của từng model (model chưng cất: 4–8 bước). Worker cũ: Wan image-to-video và
+        # LTX 0.9.5: 40 bước; bản -fast (LoRA lightx2v) đúng 4 bước; còn lại (gồm Wan FLF2V 14B 720P): 30 bước
+        caps = self._caps(model)
+        if caps.get("steps"):
+            steps = int(caps["steps"])
+        elif model.endswith("-fast"):
             steps = 4
         elif ("wan" in model and "i2v" in model) or "0.9.5" in model:
             steps = 40
@@ -934,10 +943,12 @@ class WorkerProvider(VideoProvider):
         return "i2v" in model or "flf2v" in model
 
     def supports_end_image(self, model):  # khớp "end_image" trong MODELS của worker
-        return "0.9.5" in model or "flf2v" in model
+        caps = self._caps(model)
+        return bool(caps["end_image"]) if "end_image" in caps else ("0.9.5" in model or "flf2v" in model)
 
     def supports_cond_video(self, model):  # khớp "cond_video" trong MODELS của worker
-        return "0.9.5" in model
+        caps = self._caps(model)
+        return bool(caps["cond_video"]) if "cond_video" in caps else "0.9.5" in model
 
     def generate(self, model, prompt, params, out, log, image=None, end_image=None, cond_video=None):
         job = {"model": model, "prompt": prompt, "negative_prompt": NEGATIVE, **_clean(params)}

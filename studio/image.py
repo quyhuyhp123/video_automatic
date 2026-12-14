@@ -273,23 +273,33 @@ class WorkerImage(ImageProvider):
                            "rồi chạy lại."), []
         return ok, msg, info.get("image_models", [])
 
+    def _info(self) -> dict:
+        return worker_client.info(self._url(), self.setting("token").strip())
+
     def _features(self) -> list[str]:
-        """Tính năng của worker (hỏi /health), nhớ 5 phút theo URL: khỏi hỏi lại cho từng ảnh."""
-        url = self._url()
-        hit = _FEATURES.get(url)
-        if hit and time.time() - hit[0] < 300:
-            return hit[1]
-        ok, _, info = worker_client.health(url, self.setting("token").strip())
-        feats = list(info.get("features") or []) if ok else []
-        if ok:
-            _FEATURES[url] = (time.time(), feats)
-        return feats
+        """Tính năng của worker (hỏi /health, nhớ 5 phút theo URL: khỏi hỏi lại cho từng ảnh)."""
+        return list(self._info().get("features") or [])
+
+    def ref_cap(self, model: str) -> int:
+        """Số ảnh mẫu model nhận: 0 (chỉ chữ: FLUX.1, Z-Image), 1 (SDXL IP-Adapter), > 1 (FLUX.2 klein sửa ảnh theo
+        nhiều ảnh mẫu). Worker cũ không báo image_caps thì đoán theo tên."""
+        cap = (self._info().get("image_caps") or {}).get(model)
+        if cap is not None:
+            return int(cap.get("refs") or 0)
+        return 1 if uses_ref_image(model) else 0
 
     def generate(self, model, prompt, aspect, refs, out, log, seed: int | None = None):
         job = {"model": model, "prompt": prompt, "aspect_ratio": aspect}
         if seed is not None:
             job["seed"] = int(seed)
-        if not uses_ref_image(model):  # FLUX: giữ nhân vật bằng mô tả chi tiết, không có IP-Adapter
+        cap = self.ref_cap(model)
+        if cap > 1 and refs:  # FLUX.2 klein: vẽ theo nhiều ảnh mẫu (nhân vật + khung hình đầu), như Nano Banana
+            refs = list(refs)[:cap]
+            log(f"Gửi {len(refs)} ảnh mẫu cho {model}…")
+            job["images_b64"] = [media.data_uri(r, 1024).split(",", 1)[1] for r in refs]
+            job["image_b64"] = job["images_b64"][0]  # worker cũ chỉ đọc một ảnh
+            refs = []
+        elif cap == 0:  # FLUX.1 / Z-Image: giữ nhân vật bằng mô tả chi tiết, không nhận ảnh mẫu
             refs = []
         else:
             job["negative_prompt"] = worker_negative(prompt)
@@ -301,9 +311,6 @@ class WorkerImage(ImageProvider):
                 job["ref_strength"] = self.ref_strength_old
         log("Đang vẽ ảnh trên worker GPU...")
         return media.to_png(worker_client.run_job(self._url(), self.setting("token").strip(), job, log), out)
-
-
-_FEATURES: dict[str, tuple[float, list[str]]] = {}
 
 
 # ---------------------------------------------------------------- CLI theo gói (Antigravity, Codex)
@@ -413,8 +420,10 @@ def _codex_generated_since(t0: float) -> list[Path]:
 
 
 def uses_ref_image(model: str) -> bool:
-    """Model ảnh trên worker có nhận ảnh nhân vật tham chiếu (IP-Adapter) không. FLUX thì không."""
-    return "flux" not in (model or "").lower()
+    """Model ảnh trên worker có nhận ảnh nhân vật tham chiếu không (worker cũ không báo image_caps): FLUX.1 và
+    Z-Image thì không; FLUX.2 klein nhận nhiều ảnh."""
+    m = (model or "").lower()
+    return "flux2" in m or ("flux" not in m and "z-image" not in m)
 
 
 MODEL = Setting("model", "Model")

@@ -1,22 +1,37 @@
 #!/usr/bin/env python3
-"""Stickman Studio worker: chạy mô hình mở trên GPU NVIDIA (ảnh: FLUX.1-schnell, SDXL; video: LTX-Video, Wan 2.1/2.2),
-nhận việc qua HTTP. Wan 2.2 TI2V 5B chỉ hiện khi GPU ≥ 20 GB (Colab L4, G4, A100, H100); Wan 2.1 14B khi ≥ 38 GB.
+"""Stickman Studio worker: chạy mô hình mở trên GPU NVIDIA, nhận việc qua HTTP.
+  ảnh : Z-Image-Turbo, FLUX.2 klein 4B (nhiều ảnh tham chiếu), FLUX.1-schnell, SDXL
+  video: Wan 2.2 I2V A14B 4 bước (GGUF), HunyuanVideo 1.5 I2V, Wan 2.2 TI2V 5B, LTX-Video, Wan 2.1
+Model chỉ hiện khi GPU/RAM đủ (min_vram/min_ram). Card 12 GB (RTX 3060/4070/5070) + RAM 32 GB chạy được Wan 2.2 A14B
+480p 4 bước, HunyuanVideo 1.5 480p, Wan 2.2 TI2V 5B, Z-Image-Turbo, FLUX.2 klein: phần nặng được lượng tử hoá (GGUF/nf4)
+và chỉ đưa lên GPU phần đang chạy. Wan 2.1 14B cần ≥ 38 GB.
 
-Như Google Flow: "Frames to video" (ảnh đầu + ảnh cuối: ltx-video-0.9.5-i2v, wan2.1-flf2v-14b-720p) và "Extend"
-(nối dài từ 17 khung hình cuối của đoạn trước thay vì 1 khung: ltx-video-0.9.5-i2v).
+Như Google Flow: "Frames to video" (ảnh đầu + ảnh cuối: wan2.2-i2v-a14b-*-fast, ltx-video-0.9.5-i2v,
+wan2.1-flf2v-14b-720p) và "Extend" (nối dài từ 17 khung hình cuối của đoạn trước: ltx-video-0.9.5-i2v).
 
-Chạy trên Colab (xem stickman_colab.ipynb) hoặc máy có card NVIDIA:
-    pip install -U torch diffusers transformers accelerate bitsandbytes peft sentencepiece ftfy imageio imageio-ffmpeg pillow
-    python stickman_worker.py --port 8000 --token <mật-khẩu-tự-đặt>
+Giữ GPU mát và không chạy hết công suất: --max-load 85 (sau mỗi lượt chạy transformer/VAE thì nghỉ sao cho thời gian
+GPU bận trung bình ≤ 85 %), --max-temp 83 (GPU nóng hơn 83 °C thì tạm dừng giữa các bước cho nguội), --vram-fraction.
+
+Chạy trên Colab (xem stickman_colab.ipynb) hoặc máy có card NVIDIA (Windows: setup_local_gpu.bat rồi run_local_gpu.bat):
+    pip install -U torch --index-url https://download.pytorch.org/whl/cu130   # RTX 50xx cần bản CUDA ≥ 12.8
+    pip install -U diffusers transformers accelerate bitsandbytes gguf peft sentencepiece protobuf ftfy
+    pip install -U imageio imageio-ffmpeg pillow psutil nvidia-ml-py
+    python stickman_worker.py --port 8000 --token <mật-khẩu-tự-đặt> --max-load 85 --max-temp 83
 Thử giao thức không cần GPU:
     python stickman_worker.py --dry-run
 
 API (header X-Token: <token>):
-    GET  /health           → GPU, RAM, danh sách model video ("models") và model ảnh ("image_models"), số việc đang chờ
+    GET  /health           → GPU, RAM, danh sách model video ("models") và model ảnh ("image_models"),
+                             "caps" (model video nhận ảnh cuối / nối dài, fps, số bước), "image_caps" (số ảnh tham
+                             chiếu tối đa của từng model ảnh), "throttle" (giới hạn tải/nhiệt độ, nhiệt độ và tải GPU
+                             hiện tại), số việc đang chờ
     POST /jobs             → {"model", "prompt", "negative_prompt"?, "aspect_ratio"?, "duration"?, "steps"?, "seed"?,
-                              "image_b64"?, "end_image_b64"?, "cond_video_b64"?}
-                             (ảnh: image_b64 = ảnh nhân vật tham chiếu; video i2v: ảnh khung hình đầu;
-                              end_image_b64 = ảnh khung hình cuối; cond_video_b64 = mp4 đoạn trước để nối dài)
+                              "image_b64"?, "images_b64"?, "end_image_b64"?, "cond_video_b64"?}
+                             (ảnh: image_b64 = ảnh nhân vật tham chiếu; images_b64 = danh sách nhiều ảnh tham chiếu
+                              (model có image_caps[model]["refs"] > 1, vd flux2-klein-4b; có images_b64 thì bỏ qua
+                              image_b64);
+                              video i2v: image_b64 = ảnh khung hình đầu; end_image_b64 = ảnh khung hình cuối;
+                              cond_video_b64 = mp4 đoạn trước để nối dài)
     GET  /jobs/<id>        → {"status": queued|running|done|error, "progress", "error", "type"}
     GET  /jobs/<id>/file   → kết quả (ảnh png hoặc video mp4); /jobs/<id>/video là tên cũ, vẫn dùng được
 """
@@ -41,15 +56,34 @@ IP_ADAPTER = {"repo": "h94/IP-Adapter", "subfolder": "sdxl_models", "weight": "i
               "encoder": "models/image_encoder"}
 WAN_I2V_REPO = "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers"
 WAN_FAST_LORA = {"repo": "lightx2v/Wan2.1-Distill-Loras", "file": "wan2.1_i2v_lora_rank64_lightx2v_4step.safetensors"}
+WAN22_I2V_REPO = "Wan-AI/Wan2.2-I2V-A14B-Diffusers"  # chỉ lấy text encoder UMT5, VAE, tokenizer, config
+WAN22_DISTILL_GGUF = "jayn7/WAN2.2-I2V_A14B-DISTILL-LIGHTX2V-4STEP-GGUF"  # lightx2v 4 bước đã gộp sẵn, dạng GGUF
+# Mức lượng tử hoá GGUF của Wan 2.2 A14B theo RAM máy (2 transformer nằm trong RAM): (RAM tối thiểu GB, mức, GB/file)
+WAN22_GGUF_BY_RAM = [(64, "Q8_0", 15.4), (44, "Q6_K", 12.0), (0, "Q4_K_M", 9.7)]
+HY15_I2V_REPO = "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_i2v_step_distilled"
 MODELS = {
+    # ---- ảnh cho card 12 GB. Z-Image-Turbo (6B, Apache-2.0, Tongyi-MAI): ảnh đẹp, chữ/bố cục tốt, 9 bước (8 lượt
+    # transformer), không CFG. Transformer GGUF Q8_0 (~7.2 GB, gần như không mất chất lượng; repo gốc lưu fp32 24 GB)
+    # + text encoder Qwen3-4B (~8 GB) → model CPU offload: mỗi lúc chỉ một phần trên GPU. Không nhận ảnh tham chiếu.
+    "z-image-turbo": {"type": "image", "kind": "zimage", "repo": "Tongyi-MAI/Z-Image-Turbo", "size": (1344, 768),
+                      "steps": 9, "guidance": 0.0, "refs": 0, "min_vram": 10, "min_ram": 20, "vram_full": 24,
+                      "gguf": {"repo": "unsloth/Z-Image-Turbo-GGUF", "transformer": "z-image-turbo-{q}.gguf",
+                               "quant": "Q8_0", "cls": "ZImageTransformer2DModel"}},
+    # FLUX.2 klein 4B (Apache-2.0, Black Forest Labs): vẽ theo prompt VÀ sửa/ghép theo tối đa 4 ảnh tham chiếu (nhân
+    # vật, bối cảnh) trong một model → giữ nhân vật giống nhau giữa các cảnh. Bản chưng cất 4 bước, guidance 1.
+    # Transformer bf16 ~7.8 GB + Qwen3-4B ~8 GB, model CPU offload trên card < 24 GB.
+    "flux2-klein-4b": {"type": "image", "kind": "flux2", "repo": "black-forest-labs/FLUX.2-klein-4B",
+                       "size": (1344, 768), "steps": 4, "guidance": 1.0, "refs": 4, "min_vram": 10, "min_ram": 20,
+                       "vram_full": 24},
     # ---- ảnh. FLUX.1-schnell (12B, Apache-2.0) bản 4-bit nf4 không cần đăng nhập HF: hiểu prompt dài (T5, 256 token)
     # nên vẽ đúng hình dáng nhân vật, nhiều nhân vật khác nhau, hành động và bối cảnh tốt hơn SDXL nhiều. 4 bước.
     # Text encoder T5 lấy từ repo LTX (cùng model T5-v1.1-XXL) và dùng chung với LTX → không tải/nạp 2 lần.
     "flux-schnell": {"type": "image", "kind": "flux", "repo": "magespace/FLUX.1-schnell-bnb-nf4", "size": (1344, 768),
-                     "steps": 4, "guidance": 0.0, "max_seq": 256},
+                     "steps": 4, "guidance": 0.0, "max_seq": 256, "refs": 0},
     # SDXL ~7 GB, chạy tốt trên T4. IP-Adapter: gửi kèm ảnh nhân vật để vẽ cùng một nhân vật.
     "sdxl": {"type": "image", "kind": "sdxl", "repo": "stabilityai/stable-diffusion-xl-base-1.0",
-             "vae": "madebyollin/sdxl-vae-fp16-fix", "ip_adapter": IP_ADAPTER, "size": (1344, 768), "steps": 30},
+             "vae": "madebyollin/sdxl-vae-fp16-fix", "ip_adapter": IP_ADAPTER, "size": (1344, 768), "steps": 30,
+             "refs": 1},
     # ---- video. LTX-Video 0.9.1 (2B): nhanh, nhẹ, có image-to-video; chuyển động & độ nét tốt hơn bản 0.9.0.
     # Khung hình bội 32, số frame = 8k+1. decode_*: khử nhiễu lúc giải mã (VAE có timestep), theo khuyến nghị của LTX.
     "ltx-video-i2v": {"type": "video", "kind": "ltx-i2v", "repo": "Lightricks/LTX-Video-0.9.1", "fps": 24,
@@ -69,13 +103,51 @@ MODELS = {
     # Wan 2.1 1.3B: đẹp hơn nhưng chậm hơn. Số frame = 4k+1, tối đa 81 (≈5 giây).
     "wan2.1-t2v-1.3b": {"type": "video", "kind": "wan", "repo": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", "fps": 16,
                         "size": (832, 480), "max_frames": 81, "mult": 4, "steps": 30},
+    # ---- Wan 2.2 I2V A14B (Apache-2.0), bản chưng cất 4 bước của lightx2v: chuyển động và giữ dáng nhân vật tốt
+    # hơn hẳn 5B/1.3B, nhanh vì chỉ 4 lượt transformer, không CFG. Hai "chuyên gia" 14B (nhiễu cao: bố cục/chuyển
+    # động, 2 bước đầu; nhiễu thấp: chi tiết, 2 bước cuối) dạng GGUF (Q4_K_M ~9.7 GB/file với RAM 32 GB; RAM nhiều hơn
+    # thì Q6_K/Q8_0 nét hơn) + UMT5-XXL nf4 (~3 GB). Card 12 GB: từng khối transformer được đưa lên GPU khi chạy
+    # (group offload) nên chỉ tốn ~6–8 GB VRAM. Lịch bước giống lightx2v: shift 5, t = 1000/750/500/250, Euler.
+    # Nhận ảnh đầu + ảnh cuối (Frames to video). 16 fps, tối đa 81 frame ≈ 5 giây. Tải về ~31 GB.
+    "wan2.2-i2v-a14b-480p-fast": {"type": "video", "kind": "wan-i2v", "repo": WAN22_I2V_REPO, "fps": 16,
+                                  "size": (832, 480), "max_frames": 81, "mult": 4, "steps": 4, "guidance": 1.0,
+                                  "sigmas": [1.0, 0.75, 0.5, 0.25], "shift": 5.0, "act_gb": 3.5, "end_image": True,
+                                  "min_vram": 10, "min_ram": 28,
+                                  "gguf": {"repo": WAN22_DISTILL_GGUF, "by_ram": WAN22_GGUF_BY_RAM,
+                                           "cls": "WanTransformer3DModel",
+                                           "transformer": "high_noise_1030/wan2.2_i2v_A14b_high_noise_"
+                                                          "lightx2v_4step_1030-{q}.gguf",
+                                           "transformer_2": "low_noise/wan2.2_i2v_A14b_low_noise_"
+                                                            "lightx2v_4step-{q}.gguf"}},
+    # 720P: bản chưng cất mới (04/2026, học trên dữ liệu 720p, chi tiết hơn). Nặng gấp ~3 lần 480P → chỉ hiện khi
+    # GPU ≥ 16 GB (card 12 GB không đủ chỗ cho dữ liệu trung gian của 1280×720×81).
+    "wan2.2-i2v-a14b-720p-fast": {"type": "video", "kind": "wan-i2v", "repo": WAN22_I2V_REPO, "fps": 16,
+                                  "size": (1280, 720), "max_frames": 81, "mult": 4, "steps": 4, "guidance": 1.0,
+                                  "sigmas": [1.0, 0.75, 0.5, 0.25], "shift": 5.0, "act_gb": 8.0, "end_image": True,
+                                  "min_vram": 16, "min_ram": 28,
+                                  "gguf": {"repo": WAN22_DISTILL_GGUF, "by_ram": WAN22_GGUF_BY_RAM,
+                                           "cls": "WanTransformer3DModel",
+                                           "transformer": "high_noise_260412/wan2.2_i2v_A14b_high_noise_"
+                                                          "lightx2v_4step_720p_260412-{q}.gguf",
+                                           "transformer_2": "low_noise_260412/wan2.2_i2v_A14b_low_noise_"
+                                                            "lightx2v_4step_720p_260412-{q}.gguf"}},
+    # HunyuanVideo 1.5 I2V 480P bản chưng cất bước (8.3B, Tencent; giấy phép Tencent Hunyuan Community: không dùng ở
+    # EU/UK/Hàn Quốc): mặt/nhân vật rõ, 8 bước (tối đa 12), không CFG. Card < 24 GB: transformer và text encoder
+    # Qwen2.5-VL-7B nạp dạng nf4 (bitsandbytes), model CPU offload → ~6 GB VRAM, ~14 GB RAM. 24 fps, tối đa 121 frame
+    # ≈ 5 giây. Độ phân giải do pipeline chọn theo tỉ lệ ảnh đầu (16:9 → 848×480). Tải về ~35 GB.
+    "hunyuanvideo1.5-i2v-480p-distilled": {"type": "video", "kind": "hy15-i2v", "fps": 24, "size": (848, 480),
+                                           "repo": HY15_I2V_REPO,
+                                           "max_frames": 121, "mult": 4, "steps": 8, "max_steps": 12,
+                                           "min_vram": 11, "min_ram": 24, "vram_full": 40,
+                                           "quant_4bit": {"transformer": 24, "text_encoder": 40}},
     # Wan 2.2 TI2V 5B (image-to-video, 720P): repo ~34 GB; transformer bf16 ≈ 10 GB + UMT5-XXL ≈ 11 GB + VAE ≈ 3 GB.
-    # GPU ≥ 40 GB (G4/A100/H100): để hết trên GPU; 20–40 GB (L4): chỉ đưa lên GPU phần đang chạy (chậm hơn).
+    # GPU ≥ 40 GB (G4/A100/H100): để hết trên GPU; 20–40 GB (L4): chỉ đưa lên GPU phần đang chạy (chậm hơn);
+    # 11–20 GB (card 12/16 GB): text encoder nf4 + đưa từng khối transformer lên GPU khi chạy (group offload).
     # Không có bộ mã hoá ảnh CLIP: ảnh đầu đi thẳng vào latent (expand_timesteps). VAE mới nén 16×16×4 nên ra thẳng
     # 1280×704. 24 fps, 121 frame ≈ 5 giây. Thông số theo Wan: guidance 5, flow_shift 5 (có sẵn trong repo), 50 bước.
     "wan2.2-ti2v-5b": {"type": "video", "kind": "wan-i2v", "repo": "Wan-AI/Wan2.2-TI2V-5B-Diffusers", "fps": 24,
                        "size": (1280, 704), "max_frames": 121, "mult": 4, "steps": 40, "guidance": 5.0,
-                       "min_vram": 20, "vram_full": 40},
+                       "min_vram": 11, "min_ram": 20, "vram_full": 40, "vram_group": 20},
     # Wan 2.1 image-to-video 14B, 480P: nặng (repo ~90 GB; transformer bf16 ≈ 33 GB + UMT5 ≈ 11 GB), chỉ tải khi chọn.
     # 16 fps, 81 frame ≈ 5 giây. Thông số theo Wan: 40 bước, guidance 5, flow_shift 3 cho 480P.
     "wan2.1-i2v-14b-480p": {"type": "video", "kind": "wan-i2v", "repo": WAN_I2V_REPO, "fps": 16, "size": (832, 480),
@@ -119,23 +191,165 @@ def ram_gb() -> float:
         return 0.0
 
 
+# ---------------------------------------------------------------- giới hạn tải / nhiệt độ GPU
+class Throttle:
+    """Giữ GPU ở mức tải người dùng chọn (vd 70–85 %) thay vì chạy 100 % liên tục.
+
+    Tải: đo thời gian GPU bận của mỗi lượt chạy transformer/UNet/VAE decoder (hook forward của PyTorch, đợi GPU làm
+    xong bằng cuda.synchronize) rồi nghỉ busy × (100/max_load − 1) → tỉ lệ bận trung bình ≤ max_load %. Dùng hook thay
+    cho callback_on_step_end vì chạy được với mọi pipeline (HunyuanVideo 1.5 không có callback), tính cả CFG (2 lượt
+    mỗi bước) và lúc giải mã VAE.
+    Nhiệt độ: trước mỗi lượt, GPU > max_temp °C thì dừng chờ tới khi ≤ max_temp − 3 (tối đa 10 phút mỗi lần). Đọc
+    nhiệt độ bằng pynvml (gói nvidia-ml-py), không có thì nvidia-smi, không có nữa thì bỏ qua."""
+
+    DENOISERS = ("transformer", "transformer_2", "unet")
+
+    def __init__(self, max_load: float = 85, max_temp: float = 83, sensors: bool = True):
+        self.max_load = max(10.0, min(100.0, float(max_load or 100)))
+        self.max_temp = float(max_temp or 0)
+        self.sensors = sensors
+        self.vram_fraction: float | None = None
+        self.paused = 0.0  # tổng số giây đã nghỉ (giới hạn tải + chờ nguội)
+        self.cooling = False
+        self.report = None  # hàm(n): báo tiến độ theo số lượt transformer (pipeline không có callback)
+        self._calls = 0
+        self._t0: dict[int, float] = {}
+        self._nvml = None
+        self._src = None  # "nvml" | "nvidia-smi" | "" (không đọc được)
+        self._cache: tuple[float, int | None, int | None] = (0.0, None, None)
+
+    # ---- cảm biến
+    def _read(self) -> tuple[int | None, int | None]:
+        """(nhiệt độ °C, % tải GPU) hoặc None nếu không đọc được."""
+        if not self.sensors or self._src == "":
+            return None, None
+        if self._src in (None, "nvml"):
+            try:
+                import pynvml
+                if self._nvml is None:
+                    pynvml.nvmlInit()
+                    self._nvml = pynvml.nvmlDeviceGetHandleByIndex(0)
+                temp = int(pynvml.nvmlDeviceGetTemperature(self._nvml, pynvml.NVML_TEMPERATURE_GPU))
+                util = int(pynvml.nvmlDeviceGetUtilizationRates(self._nvml).gpu)
+                self._src = "nvml"
+                return temp, util
+            except Exception:
+                if self._src == "nvml":
+                    return None, None
+        try:
+            import subprocess
+            r = subprocess.run(["nvidia-smi", "--query-gpu=temperature.gpu,utilization.gpu",
+                                "--format=csv,noheader,nounits", "-i", "0"], capture_output=True, text=True, timeout=5)
+            temp, util = (int(float(x)) for x in r.stdout.strip().splitlines()[0].split(","))
+            self._src = "nvidia-smi"
+            return temp, util
+        except Exception:
+            self._src = ""
+            return None, None
+
+    def sample(self, max_age: float = 2.0) -> tuple[int | None, int | None]:
+        t, temp, util = self._cache
+        if time.time() - t > max_age:
+            temp, util = self._read()
+            self._cache = (time.time(), temp, util)
+        return temp, util
+
+    def info(self) -> dict:
+        temp, util = self.sample()
+        return {"max_load": self.max_load, "max_temp": self.max_temp or None, "vram_fraction": self.vram_fraction,
+                "temp_c": temp, "gpu_util": util, "sensor": self._src or None, "cooling": self.cooling,
+                "paused_s": round(self.paused)}
+
+    # ---- giới hạn
+    def wait_cool(self):
+        if not self.max_temp:
+            return
+        temp, _ = self.sample()
+        if temp is None or temp <= self.max_temp:
+            return
+        self.cooling, start = True, time.time()
+        print(f"[throttle] GPU {temp}°C > {self.max_temp:g}°C: tạm dừng cho nguội", flush=True)
+        try:
+            while temp is not None and temp > self.max_temp - 3 and time.time() - start < 600:
+                time.sleep(2)
+                temp, _ = self.sample(max_age=0)
+        finally:
+            self.cooling = False
+            self.paused += time.time() - start
+
+    def after(self, busy: float):
+        """Vừa chạy GPU liên tục `busy` giây → nghỉ cho tỉ lệ bận trung bình ≤ max_load %."""
+        if self.max_load >= 100 or busy <= 0:
+            return
+        pause = min(busy * (100.0 / self.max_load - 1.0), 60.0)
+        time.sleep(pause)
+        self.paused += pause
+
+    # ---- gắn vào pipeline
+    def attach(self, pipe):
+        import torch
+        sync = torch.cuda.synchronize if torch.cuda.is_available() else (lambda: None)
+        modules = [(n, getattr(pipe, n, None)) for n in self.DENOISERS]
+        vae = getattr(pipe, "vae", None)
+        modules.append(("vae.decoder", getattr(vae, "decoder", None)))
+        for name, m in modules:
+            if not isinstance(m, torch.nn.Module):
+                continue
+            denoiser = name in self.DENOISERS
+
+            def pre(mod, args, denoiser=denoiser):
+                self.wait_cool()
+                sync()
+                self._t0[id(mod)] = time.perf_counter()
+
+            def post(mod, args, out, denoiser=denoiser):
+                sync()
+                self.after(time.perf_counter() - self._t0.pop(id(mod), time.perf_counter()))
+                if denoiser:
+                    self._calls += 1
+                    if self.report:
+                        self.report(self._calls)
+
+            m.register_forward_pre_hook(pre)
+            m.register_forward_hook(post)
+
+    def start_job(self, report=None):
+        self._calls, self.report = 0, report
+
+
 # ---------------------------------------------------------------- mô hình
 class Engine:
-    def __init__(self, dry_run: bool, offload: str, lowmem: str = "auto"):
+    def __init__(self, dry_run: bool, offload: str, lowmem: str = "auto", throttle: Throttle | None = None,
+                 vram_fraction: float = 0.0, gguf_quant: str = "auto"):
         self.dry_run, self.offload, self.lowmem_opt = dry_run, offload, lowmem
         self.name, self.pipe, self.prefer = None, None, None
         self.t5 = None  # T5-XXL 4-bit dùng chung, giữ lại khi đổi model (FLUX ↔ LTX) để khỏi nạp lại
         self.auto_dtype: dict[str, str] = {}  # model bị tràn số ở fp16 (ra ảnh/video đen) → tự chuyển bf16
+        self.throttle = throttle or Throttle(100, 0, sensors=False)
+        self.gguf_quant = gguf_quant
+        self.vram_fraction = 0.0
+        if not dry_run and 0 < vram_fraction < 1:
+            import torch
+            if torch.cuda.is_available():  # PyTorch không cấp quá phần này của VRAM (chừa cho Windows, trình duyệt…)
+                torch.cuda.set_per_process_memory_fraction(vram_fraction, 0)
+                self.vram_fraction = self.throttle.vram_fraction = vram_fraction
 
     # ---------- thông tin máy
     def gpu_info(self) -> tuple[str, float]:
+        """Tên GPU và số GB VRAM được dùng (đã nhân --vram-fraction)."""
         if self.dry_run:
             return "dry-run (không dùng GPU)", 0.0
         import torch
         if not torch.cuda.is_available():
             return "KHÔNG có GPU CUDA", 0.0
         p = torch.cuda.get_device_properties(0)
-        return p.name, round(p.total_memory / 1024 ** 3, 1)
+        return p.name, round(p.total_memory / 1024 ** 3 * (self.vram_fraction or 1.0), 1)
+
+    def fits(self, cfg: dict, vram: float, ram: float) -> bool:
+        """Model có chạy được trên máy này không (để /health chỉ liệt kê model dùng được)."""
+        if self.dry_run:
+            return True
+        return vram >= cfg.get("min_vram", 0) and (ram <= 0 or ram >= cfg.get("min_ram", 0))
 
     def device_dtype(self, prefer: str | None = None):
         """prefer = "fp16" | "bf16" | "fp32" (job gửi kèm "dtype") để thử kiểu số khác mà không phải chạy lại notebook."""
@@ -184,10 +398,107 @@ class Engine:
         progress(f"đang nạp {name} (lần đầu phải tải model về, có thể mất 5–20 phút)")
         if cfg["kind"] == "flux":
             self.pipe = self._load_flux(cfg, progress)
+        elif cfg["kind"] in ("zimage", "flux2"):
+            self.pipe = self._load_dit_image(cfg, progress)
+        elif cfg["kind"] == "hy15-i2v":
+            self.pipe = self._load_hunyuan15(cfg, progress)
         else:
             self.pipe = self._load_image(cfg, progress) if cfg["type"] == "image" else self._load_video(cfg, progress)
+        self.throttle.attach(self.pipe)
         self.name = key
         progress(f"đã nạp {name}")
+
+    # ---------- đặt model lên GPU vừa với VRAM
+    def _place(self, pipe, vram: float, full_at: float, group_below: float, progress) -> str:
+        """vram ≥ full_at: để hết trên GPU (nhanh nhất). vram < group_below: transformer chỉ đưa từng khối lên GPU khi
+        chạy (group offload, VRAM ~ dữ liệu trung gian + 1 khối), phần còn lại (text encoder đã 4-bit, VAE) nằm hẳn
+        trên GPU. Còn lại: model CPU offload (mỗi lúc chỉ một model con trên GPU)."""
+        import torch
+        if vram >= full_at:
+            pipe.to("cuda")
+            mode = "gpu"
+        elif vram < group_below:
+            for n in ("transformer", "transformer_2"):
+                m = getattr(pipe, n, None)
+                if m is not None:
+                    m.enable_group_offload(onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
+                                           offload_type="block_level", num_blocks_per_group=1)
+            pipe.to("cuda")  # bỏ qua transformer đã group offload
+            mode = "group"
+        else:
+            pipe.enable_model_cpu_offload()
+            mode = "model"
+        if mode != "gpu":
+            try:
+                pipe.vae.enable_tiling()  # giải mã video/ảnh lớn từng mảnh cho vừa VRAM
+            except Exception:
+                pass
+        progress({"gpu": "để hết trên GPU", "group": "đưa từng khối transformer lên GPU khi chạy (group offload)",
+                  "model": "model CPU offload"}[mode])
+        pipe.set_progress_bar_config(disable=True)
+        return mode
+
+    def _gguf(self, cfg) -> tuple[str, float]:
+        """Mức lượng tử hoá GGUF: cố định theo model, theo --gguf-quant, hoặc theo RAM (2 transformer nằm trong RAM)."""
+        g = cfg["gguf"]
+        if g.get("quant"):
+            return g["quant"], 0.0
+        table = g.get("by_ram") or [(0, "Q4_K_M", 10.0)]
+        if self.gguf_quant and self.gguf_quant != "auto":
+            return self.gguf_quant, next((gb for _, q, gb in table if q == self.gguf_quant), 12.0)
+        ram = ram_gb() or 32
+        return next(((q, gb) for need, q, gb in table if ram >= need), table[-1][1:])
+
+    def _gguf_transformer(self, cfg, part: str, dtype, progress):
+        """Transformer GGUF (city96/llama.cpp) → diffusers, tính toán ở dtype; config lấy từ repo diffusers gốc."""
+        import diffusers
+        from diffusers import GGUFQuantizationConfig
+        from huggingface_hub import hf_hub_download
+        g, (q, _) = cfg["gguf"], self._gguf(cfg)
+        fname = g[part].format(q=q)
+        progress(f"tải/nạp {part} GGUF {q} ({g['repo']}/{fname})")
+        path = hf_hub_download(g["repo"], fname)
+        model_cls = getattr(diffusers, g["cls"])
+        return model_cls.from_single_file(path, quantization_config=GGUFQuantizationConfig(compute_dtype=dtype),
+                                          config=cfg["repo"], subfolder=part, torch_dtype=dtype)
+
+    def _load_dit_image(self, cfg, progress):
+        """Z-Image-Turbo (transformer GGUF) và FLUX.2 klein 4B: text encoder Qwen3-4B bf16 (~8 GB)."""
+        device, dtype = self.device_dtype(self.prefer)
+        _, vram = self.gpu_info()
+        if device != "cuda" or vram < cfg.get("min_vram", 0):
+            raise RuntimeError(f"Model này cần GPU NVIDIA ≥ {cfg.get('min_vram', 0)} GB VRAM; máy này có {vram} GB.")
+        self.drop_t5()
+        kw = {}
+        if cfg.get("gguf"):
+            kw["transformer"] = self._gguf_transformer(cfg, "transformer", dtype, progress)
+        if cfg["kind"] == "zimage":
+            from diffusers import ZImagePipeline as Pipe
+        else:
+            from diffusers import Flux2KleinPipeline as Pipe
+        pipe = Pipe.from_pretrained(cfg["repo"], torch_dtype=dtype, **kw)
+        self._place(pipe, vram, cfg.get("vram_full", 24), 0, progress)
+        return pipe
+
+    def _load_hunyuan15(self, cfg, progress):
+        """HunyuanVideo 1.5 I2V: card nhỏ thì transformer (8.3B) và text encoder Qwen2.5-VL-7B nạp dạng nf4."""
+        from diffusers import HunyuanVideo15ImageToVideoPipeline
+        from diffusers.quantizers import PipelineQuantizationConfig
+        device, dtype = self.device_dtype(self.prefer)
+        _, vram = self.gpu_info()
+        if device != "cuda" or vram < cfg["min_vram"]:
+            raise RuntimeError(f"HunyuanVideo 1.5 cần GPU ≥ {cfg['min_vram']} GB VRAM; máy này có {vram} GB.")
+        self.drop_t5()
+        quant = [k for k, below in cfg.get("quant_4bit", {}).items() if vram < below]
+        kw = {}
+        if quant:
+            progress(f"nạp {', '.join(quant)} dạng 4-bit nf4 cho vừa {vram} GB VRAM")
+            kw["quantization_config"] = PipelineQuantizationConfig(
+                quant_backend="bitsandbytes_4bit", components_to_quantize=quant,
+                quant_kwargs={"load_in_4bit": True, "bnb_4bit_quant_type": "nf4", "bnb_4bit_compute_dtype": dtype})
+        pipe = HunyuanVideo15ImageToVideoPipeline.from_pretrained(cfg["repo"], torch_dtype=dtype, **kw)
+        self._place(pipe, vram, cfg.get("vram_full", 40), 0, progress)
+        return pipe
 
     def _load_flux(self, cfg, progress):
         """FLUX.1-schnell nf4: transformer 4-bit (~6.7 GB) + T5 dùng chung (~3 GB) + CLIP + VAE ≈ 10 GB, vừa T4."""
@@ -230,9 +541,9 @@ class Engine:
         return pipe
 
     def _load_wan_i2v(self, cfg, progress):
-        """Wan image-to-video (2.2 TI2V 5B, 2.1 I2V 14B). VAE (và bộ mã hoá ảnh CLIP của bản 14B) chạy fp32 theo
-        hướng dẫn của Wan/diffusers, còn lại bf16. GPU ≥ vram_full: để hết trên GPU; nhỏ hơn: chỉ đưa lên GPU phần
-        đang chạy (cần RAM nhiều, chậm hơn)."""
+        """Wan image-to-video (2.2 I2V A14B GGUF, 2.2 TI2V 5B, 2.1 I2V 14B). VAE (và bộ mã hoá ảnh CLIP của 2.1 14B)
+        chạy fp32 theo hướng dẫn của Wan/diffusers, còn lại bf16. GPU ≥ vram_full: để hết trên GPU; nhỏ hơn: chỉ đưa
+        lên GPU phần đang chạy (cần RAM nhiều, chậm hơn); card nhỏ: group offload (xem _place)."""
         import torch
         from diffusers import AutoencoderKLWan, UniPCMultistepScheduler, WanImageToVideoPipeline
         device, dtype = self.device_dtype(self.prefer)
@@ -249,10 +560,24 @@ class Engine:
             from transformers import CLIPVisionModel
             kw["image_encoder"] = CLIPVisionModel.from_pretrained(repo, subfolder="image_encoder",
                                                                   torch_dtype=torch.float32)
+        full_at, group_below = cfg.get("vram_full", 10 ** 6), cfg.get("vram_group", 0)
+        if cfg.get("gguf"):  # Wan 2.2 A14B: 2 transformer GGUF (nhiễu cao + nhiễu thấp), không tải bản bf16 ~57 GB
+            for part in ("transformer", "transformer_2"):
+                kw[part] = self._gguf_transformer(cfg, part, dtype, progress)
+            gb = self._gguf(cfg)[1]
+            full_at = 2 * gb + 12 + cfg.get("act_gb", 4) + 2  # 2 transformer + UMT5 bf16 + dữ liệu trung gian
+            group_below = gb + cfg.get("act_gb", 4) + 2  # 1 transformer + dữ liệu trung gian không vừa → group offload
+        ram = ram_gb()
+        if vram < 20 or 0 < ram < 48 or (cfg.get("gguf") and vram < full_at):
+            # UMT5-XXL bf16 ~11 GB không vừa card nhỏ / chiếm RAM cần cho transformer → nf4 (~3 GB) nằm trên GPU
+            progress("nạp text encoder UMT5-XXL 4-bit nf4")
+            kw["text_encoder"] = _load_t5_4bit(repo, "text_encoder", compute=dtype, umt5=True)
         pipe = WanImageToVideoPipeline.from_pretrained(repo, torch_dtype=dtype, **kw)
-        if cfg.get("flow_shift"):  # không ghi thì dùng flow_shift có sẵn trong repo
+        if cfg.get("sigmas"):  # bản chưng cất: lịch bước cố định như lightx2v
+            pipe.scheduler = _fixed_sigma_scheduler(cfg["sigmas"], cfg.get("shift", 5.0))
+        elif cfg.get("flow_shift"):  # không ghi thì dùng flow_shift có sẵn trong repo
             pipe.scheduler = UniPCMultistepScheduler.from_config(pipe.scheduler.config, flow_shift=cfg["flow_shift"])
-        full = vram >= cfg["vram_full"]
+        full = vram >= full_at
         if full:
             pipe.to(device)  # trước khi nạp LoRA: gộp LoRA trên GPU nhanh hơn trên CPU
         lora = cfg.get("lora")
@@ -263,11 +588,7 @@ class Engine:
             pipe.fuse_lora()  # gộp hẳn vào trọng số: mỗi bước không phải tính thêm LoRA
             pipe.unload_lora_weights()
         if not full:
-            pipe.enable_model_cpu_offload()
-            try:
-                pipe.vae.enable_tiling()  # giải mã 121 frame 720P từng mảnh cho vừa GPU 24 GB
-            except Exception:
-                pass
+            self._place(pipe, vram, full_at, group_below, progress)
         pipe.set_progress_bar_config(disable=True)
         return pipe
 
@@ -331,6 +652,10 @@ class Engine:
         elif job.get("aspect_ratio") == "1:1":
             w = h = 1024 if cfg["type"] == "image" else 512
         steps = int(job.get("steps") or cfg["steps"])
+        if cfg.get("sigmas"):  # model chưng cất: số bước cố định (app cũ có thể gửi 30–40 bước)
+            steps = len(cfg["sigmas"])
+        elif cfg.get("max_steps") and steps > cfg["max_steps"]:
+            steps = cfg["steps"]
         if cfg["type"] == "image":
             if self.dry_run:
                 return self._dry_image(job, out, w, h, progress)
@@ -374,6 +699,8 @@ class Engine:
         kwargs = dict(prompt=job["prompt"], negative_prompt=negative, width=w, height=h,
                       num_frames=frames, num_inference_steps=steps)
         guidance = job.get("guidance") or cfg.get("guidance") or (5.0 if cfg["kind"] == "wan" else None)
+        if cfg.get("sigmas"):  # bản chưng cất học không CFG: guidance khác 1 làm hỏng ảnh và chậm gấp đôi
+            guidance = cfg.get("guidance", 1.0)
         if guidance:
             kwargs["guidance_scale"] = float(guidance)
         # số token prompt LTX đọc: diffusers mặc định 128, bản gốc của LTX dùng 256 → app gửi max_seq (64..512)
@@ -401,14 +728,14 @@ class Engine:
         drop = 0
         if cfg["kind"] == "ltx-cond":
             kwargs["conditions"], drop = self._ltx_conditions(job, w, h, frames)
-        elif cfg["kind"] in ("ltx-i2v", "wan-i2v"):
+        elif cfg["kind"] in ("ltx-i2v", "wan-i2v", "hy15-i2v"):
             from PIL import ImageOps
             kwargs["image"] = ImageOps.fit(_image(job["image_b64"]), (w, h))
-            if cfg.get("end_image") and job.get("end_image_b64"):  # Wan FLF2V: ảnh khung hình cuối
+            if cfg.get("end_image") and job.get("end_image_b64"):  # Wan FLF2V / 2.2 A14B: ảnh khung hình cuối
                 kwargs["last_image"] = ImageOps.fit(_image(job["end_image_b64"]), (w, h))
         if job.get("seed") is not None:
             kwargs["generator"] = self._generator(job["seed"])
-        result = self.pipe(**kwargs, callback_on_step_end=_step_cb(progress, steps))
+        result = self._call(kwargs, progress, steps)
         video = result.frames[0]
         _check_frames(video, self.device_dtype(self.prefer)[1])
         if drop:  # bỏ các khung điều kiện lặp lại đoạn trước, chỉ giữ khung cuối của nó làm khung nối
@@ -419,6 +746,18 @@ class Engine:
             export_to_video(video, str(out), fps=fps, quality=8)
         except TypeError:  # diffusers cũ không có tham số quality
             export_to_video(video, str(out), fps=fps)
+
+    def _call(self, kwargs: dict, progress, steps: int):
+        """Gọi pipeline với các tham số nó nhận. Pipeline không có callback_on_step_end (HunyuanVideo 1.5): báo tiến độ
+        theo số lượt chạy transformer (hook của Throttle)."""
+        kwargs = dict(kwargs, callback_on_step_end=_step_cb(progress, steps))
+        call = _call_kwargs(self.pipe, kwargs)
+        no_cb = "callback_on_step_end" not in call
+        self.throttle.start_job((lambda n: progress(f"lượt transformer {n} (≈ {steps} bước)")) if no_cb else None)
+        try:
+            return self.pipe(**call)
+        finally:
+            self.throttle.start_job(None)
 
     @staticmethod
     def _ltx_conditions(job, w, h, frames):
@@ -455,7 +794,9 @@ class Engine:
         return strength
 
     def _run_image(self, job, cfg, out, w, h, steps, progress):
-        img = (self._run_flux if cfg["kind"] == "flux" else self._run_sdxl)(job, cfg, w, h, steps, progress)
+        run = {"flux": self._run_flux, "zimage": self._run_dit_image, "flux2": self._run_dit_image}.get(cfg["kind"],
+                                                                                                       self._run_sdxl)
+        img = run(job, cfg, w, h, steps, progress)
         _check_image(img, self.device_dtype(self.prefer)[1])
         img.save(out, format="PNG")
 
@@ -476,6 +817,22 @@ class Engine:
             kwargs["generator"] = self._generator(job["seed"])
         with torch.no_grad():
             return pipe(**kwargs, callback_on_step_end=_step_cb(progress, steps)).images[0]
+
+    def _run_dit_image(self, job, cfg, w, h, steps, progress):
+        """Z-Image-Turbo (chỉ chữ → ảnh) và FLUX.2 klein (chữ → ảnh, hoặc vẽ theo 1–4 ảnh tham chiếu: nhân vật,
+        bối cảnh). Hai model chưng cất: guidance cố định theo model, không dùng prompt loại trừ."""
+        import torch
+        w, h = w // 16 * 16, h // 16 * 16
+        kwargs = dict(prompt=job["prompt"], width=w, height=h, num_inference_steps=steps,
+                      guidance_scale=float(cfg.get("guidance", 0.0)), max_sequence_length=512)
+        refs = _refs(job)[:cfg.get("refs", 0)]
+        if refs:
+            kwargs["image"] = [_image(b) for b in refs]
+            progress(f"vẽ theo {len(refs)} ảnh tham chiếu")
+        if job.get("seed") is not None:
+            kwargs["generator"] = self._generator(job["seed"])
+        with torch.no_grad():
+            return self._call(kwargs, progress, steps).images[0]
 
     def _run_sdxl(self, job, cfg, w, h, steps, progress):
         import torch
@@ -541,10 +898,13 @@ class Engine:
         d.text((20, 20), f"DRY-RUN {job['model']} {w}x{h}", fill=(200, 40, 40))
         for i in range(0, min(len(job["prompt"]), 600), 90):
             d.text((20, 45 + i // 90 * 18), job["prompt"][i:i + 90], fill=(60, 60, 60))
-        if job.get("image_b64"):
-            ref = _image(job["image_b64"])
-            ref.thumbnail((w // 4, h // 4))
-            img.paste(ref, (w - ref.width - 10, 10))
+        x = w - 10
+        for b in _refs(job)[:max(1, MODELS[job["model"]].get("refs", 1))]:  # ảnh tham chiếu: xếp ở góc trên phải
+            ref = _image(b)
+            ref.thumbnail((w // 5, h // 4))
+            x -= ref.width
+            img.paste(ref, (x, 10))
+            x -= 6
         cx, cy = w // 2, int(h * 0.6)
         d.ellipse([cx - 30, cy - 120, cx + 30, cy - 60], outline="black", width=5)
         d.line([cx, cy - 60, cx, cy + 40], fill="black", width=5)
@@ -567,7 +927,9 @@ class Engine:
             d.text((20, 40), job["prompt"][:90], fill=(180, 180, 180))
             x = int((w - 40) * i / max(frames - 1, 1))
             d.ellipse([x, h // 2 - 20, x + 40, h // 2 + 20], fill=(255, 200, 0))
+            t = time.perf_counter()
             writer.send(img.tobytes())
+            self.throttle.after(time.perf_counter() - t)  # thử đường đi của giới hạn tải (không có GPU)
             if i % 10 == 0:
                 progress(f"frame {i + 1}/{frames}")
         writer.close()
@@ -576,6 +938,12 @@ class Engine:
 def _image(b64: str):
     from PIL import Image
     return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
+
+
+def _refs(job: dict) -> list[str]:
+    """Ảnh tham chiếu của việc vẽ ảnh: images_b64 (nhiều ảnh, worker bản 8) hoặc image_b64 (một ảnh, bản cũ)."""
+    many = [b for b in (job.get("images_b64") or []) if b]
+    return many or ([job["image_b64"]] if job.get("image_b64") else [])
 
 
 def _tail_frames(b64: str, n: int, size: tuple[int, int]) -> list:
@@ -640,25 +1008,59 @@ def _free_gpu():
         pass
 
 
-def _load_t5_4bit(repo: str, subfolder: str):
-    """T5EncoderModel 4-bit nf4, tính toán fp32.
+def _fixed_sigma_scheduler(sigmas: list[float], shift: float):
+    """Flow-match Euler với lịch bước cố định của model chưng cất (lightx2v: t = 1000/750/500/250 trước khi shift).
+    Pipeline Wan không nhận sigmas → bọc set_timesteps để luôn dùng lịch này (số bước = len(sigmas))."""
+    from diffusers import FlowMatchEulerDiscreteScheduler
 
-    transformers mặc định để nguyên lớp "wo" ở fp32 (4 GB) vì T5 tràn số khi chạy fp16. Ở đây tính toán đã là fp32
-    nên lượng tử hoá luôn "wo" (cả model ~3 GB). Forward gốc của T5 lại ép đầu vào "wo" về kiểu của trọng số
-    (uint8 khi đã 4-bit) → thay bằng forward không ép kiểu (Linear4bit tự đổi sang fp32 để tính)."""
+    class FixedSigmaEuler(FlowMatchEulerDiscreteScheduler):
+        fixed_sigmas: list[float] = []
+
+        def set_timesteps(self, num_inference_steps=None, device=None, sigmas=None, **kw):
+            if sigmas is None and kw.get("timesteps") is None and self.fixed_sigmas:
+                return super().set_timesteps(None, device=device, sigmas=list(self.fixed_sigmas), **kw)
+            return super().set_timesteps(num_inference_steps, device=device, sigmas=sigmas, **kw)
+
+    sched = FixedSigmaEuler(shift=shift)
+    sched.fixed_sigmas = list(sigmas)
+    return sched
+
+
+def _call_kwargs(pipe, kwargs: dict) -> dict:
+    """Chỉ giữ tham số pipeline nhận (vd HunyuanVideo 1.5 không có width/height/guidance_scale/callback)."""
+    import inspect
+    params = inspect.signature(pipe.__call__).parameters
+    if any(p.kind == p.VAR_KEYWORD for p in params.values()):
+        return kwargs
+    return {k: v for k, v in kwargs.items() if k in params}
+
+
+def _load_t5_4bit(repo: str, subfolder: str, compute=None, umt5: bool = False):
+    """T5EncoderModel (hoặc UMT5EncoderModel của Wan) 4-bit nf4, tính toán fp32 (mặc định) hoặc `compute`.
+
+    transformers mặc định để nguyên lớp "wo" ở fp32 (4 GB) vì T5 tràn số khi chạy fp16. Ở đây tính toán là fp32 (T5
+    dùng chung) hoặc bf16 (UMT5 của Wan, không tràn số) nên lượng tử hoá luôn "wo" (cả model ~3 GB). Forward gốc của
+    T5 lại ép đầu vào "wo" về kiểu của trọng số (uint8 khi đã 4-bit) → thay bằng forward không ép kiểu (Linear4bit tự
+    đổi sang kiểu tính toán)."""
     import torch
     import types
-    from transformers import BitsAndBytesConfig, T5EncoderModel
-    from transformers.models.t5 import modeling_t5 as mt5
-    saved = mt5.T5PreTrainedModel._keep_in_fp32_modules
-    mt5.T5PreTrainedModel._keep_in_fp32_modules = None
+    from transformers import BitsAndBytesConfig
+    if umt5:
+        from transformers import UMT5EncoderModel as Encoder
+        from transformers.models.umt5.modeling_umt5 import UMT5PreTrainedModel as Base
+    else:
+        from transformers import T5EncoderModel as Encoder
+        from transformers.models.t5.modeling_t5 import T5PreTrainedModel as Base
+    compute = compute or torch.float32
+    saved = Base._keep_in_fp32_modules
+    Base._keep_in_fp32_modules = None
     try:
-        model = T5EncoderModel.from_pretrained(
-            repo, subfolder=subfolder, torch_dtype=torch.float32, device_map={"": 0},
+        model = Encoder.from_pretrained(
+            repo, subfolder=subfolder, torch_dtype=compute, device_map={"": 0},
             quantization_config=BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
-                                                   bnb_4bit_compute_dtype=torch.float32))
+                                                   bnb_4bit_compute_dtype=compute))
     finally:
-        mt5.T5PreTrainedModel._keep_in_fp32_modules = saved
+        Base._keep_in_fp32_modules = saved
 
     def gated(self, x):
         return self.wo(self.dropout(self.act(self.wi_0(x)) * self.wi_1(x)))
@@ -667,9 +1069,9 @@ def _load_t5_4bit(repo: str, subfolder: str):
         return self.wo(self.dropout(self.act(self.wi(x))))
 
     for m in model.modules():
-        if type(m).__name__ == "T5DenseGatedActDense":
+        if type(m).__name__ in ("T5DenseGatedActDense", "UMT5DenseGatedActDense"):
             m.forward = types.MethodType(gated, m)
-        elif type(m).__name__ == "T5DenseActDense":
+        elif type(m).__name__ in ("T5DenseActDense", "UMT5DenseActDense"):
             m.forward = types.MethodType(plain, m)
     model.eval()
     model.requires_grad_(False)
@@ -750,7 +1152,7 @@ def process_loop(engine: Engine, workdir: Path):
                 msg = "GPU hết bộ nhớ (out of memory). Giảm thời lượng/độ phân giải hoặc dùng GPU lớn hơn. " + msg
             job.update(status="error", error=msg[:1000])
         finally:
-            for k in ("image_b64", "end_image_b64", "cond_video_b64"):  # ảnh/clip gửi kèm: giải phóng RAM
+            for k in ("image_b64", "images_b64", "end_image_b64", "cond_video_b64"):  # ảnh/clip gửi kèm: giải phóng RAM
                 job["request"].pop(k, None)
             STATE["current"] = None
 
@@ -781,20 +1183,29 @@ def make_handler(engine: Engine, token: str):
             parts = [p for p in self.path.split("?")[0].split("/") if p]
             if parts == ["health"]:
                 gpu, vram = engine.gpu_info()
+                ram = ram_gb()
+                # model quá nặng cho GPU/RAM này (vd Wan 14B trên T4) thì không liệt kê
+                usable = [k for k, v in MODELS.items() if engine.fits(v, vram, ram)]
                 return self._send(200, {
-                    "ok": True, "gpu": gpu, "vram_gb": vram, "ram_gb": ram_gb(),
-                    # model quá nặng cho GPU này (vd Wan 14B trên T4) thì không liệt kê
-                    "models": [k for k, v in MODELS.items() if v["type"] == "video"
-                               and (engine.dry_run or vram >= v.get("min_vram", 0))],
-                    "image_models": [k for k, v in MODELS.items() if v["type"] == "image"],
-                    # model nào nhận ảnh cuối (Frames to video) / nối dài từ đoạn video trước (Extend)
-                    "caps": {k: {"end_image": bool(v.get("end_image")), "cond_video": bool(v.get("cond_video"))}
+                    "ok": True, "gpu": gpu, "vram_gb": vram, "ram_gb": ram,
+                    "models": [k for k in usable if MODELS[k]["type"] == "video"],
+                    "image_models": [k for k in usable if MODELS[k]["type"] == "image"],
+                    # model nào nhận ảnh cuối (Frames to video) / nối dài từ đoạn video trước (Extend); fps, số bước
+                    # mặc định (steps_fixed: model chưng cất, worker bỏ qua "steps" của việc), thời lượng tối đa
+                    "caps": {k: {"end_image": bool(v.get("end_image")), "cond_video": bool(v.get("cond_video")),
+                                 "fps": v["fps"], "steps": v["steps"], "steps_fixed": bool(v.get("sigmas")),
+                                 "max_steps": v.get("max_steps"), "max_seconds": (v["max_frames"] - 1) // v["fps"]}
                              for k, v in MODELS.items() if v["type"] == "video"},
+                    # số ảnh tham chiếu tối đa mỗi model ảnh nhận (0: chỉ chữ → ảnh; > 1: gửi "images_b64")
+                    "image_caps": {k: {"refs": v.get("refs", 0), "steps": v["steps"]}
+                                   for k, v in MODELS.items() if v["type"] == "image"},
+                    "throttle": engine.throttle.info(),
                     "queue": Q.qsize(), "busy": STATE["current"], "loaded": engine.name,
                     "progress": JOBS.get(STATE["current"] or "", {}).get("progress"),
-                    "dry_run": engine.dry_run, "version": 7,
+                    "dry_run": engine.dry_run, "version": 8,
                     "features": ["ref_mode", "dtype", "guidance", "flux", "shared_t5", "wan_i2v", "ltx_cond",
-                                 "end_image", "cond_video", "max_seq"]})
+                                 "end_image", "cond_video", "max_seq", "images_b64", "image_caps", "throttle",
+                                 "gguf"]})
             if len(parts) >= 2 and parts[0] == "jobs" and parts[1] in JOBS:
                 job = JOBS[parts[1]]
                 if len(parts) == 3 and parts[2] in ("file", "video"):
@@ -818,8 +1229,11 @@ def make_handler(engine: Engine, token: str):
                 return self._send(400, {"error": "invalid json"})
             if req.get("model") not in MODELS:
                 return self._send(400, {"error": f"model phải là một trong {list(MODELS)}"})
-            if MODELS[req["model"]]["kind"] in ("ltx-i2v", "wan-i2v") and not req.get("image_b64"):
+            if MODELS[req["model"]]["kind"] in ("ltx-i2v", "wan-i2v", "hy15-i2v") and not req.get("image_b64"):
                 return self._send(400, {"error": "model i2v cần image_b64"})
+            refs = req.get("images_b64")
+            if refs is not None and not (isinstance(refs, list) and all(isinstance(b, str) for b in refs)):
+                return self._send(400, {"error": "images_b64 phải là danh sách chuỗi base64"})
             if not str(req.get("prompt", "")).strip():
                 return self._send(400, {"error": "thiếu prompt"})
             jid = uuid.uuid4().hex[:12]
@@ -847,16 +1261,33 @@ def main():
                     help="khi RAM nhiều: model = vừa GPU 16GB; sequential = GPU nhỏ hơn, chậm hơn; none = GPU ≥24GB")
     ap.add_argument("--lowmem", choices=["auto", "on", "off"], default="auto",
                     help="auto: bật khi RAM < 24 GB (Colab miễn phí). on: text encoder video 4-bit trên GPU")
+    ap.add_argument("--max-load", type=float, default=85,
+                    help="tải GPU trung bình tối đa, %% (nghỉ xen giữa các lượt chạy); 100 = tắt. Mặc định 85")
+    ap.add_argument("--max-temp", type=float, default=83,
+                    help="GPU nóng hơn mức này (°C) thì tạm dừng giữa các bước cho nguội. 0 = tắt. Mặc định 83")
+    ap.add_argument("--vram-fraction", type=float, default=0.0,
+                    help="phần VRAM tối đa PyTorch được dùng (0.5–1.0), vd 0.9 để chừa cho Windows. 0 = không giới hạn")
+    ap.add_argument("--gguf-quant", default="auto",
+                    help="mức GGUF của Wan 2.2 A14B: auto (theo RAM: <44 GB Q4_K_M, <64 GB Q6_K, còn lại Q8_0), "
+                         "hoặc Q4_K_S, Q4_K_M, Q5_K_M, Q6_K, Q8_0…")
     ap.add_argument("--dry-run", action="store_true", help="không dùng GPU, tạo ảnh/video giả để thử")
     a = ap.parse_args()
     token = a.token or ("" if a.dry_run else secrets.token_urlsafe(12))
     workdir = Path(a.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    engine = Engine(a.dry_run, a.offload, a.lowmem)
+    throttle = Throttle(a.max_load, a.max_temp, sensors=not a.dry_run)
+    engine = Engine(a.dry_run, a.offload, a.lowmem, throttle=throttle, vram_fraction=a.vram_fraction,
+                    gguf_quant=a.gguf_quant)
     threading.Thread(target=process_loop, args=(engine, workdir), daemon=True).start()
     gpu, vram = engine.gpu_info()
-    mode = "" if a.dry_run else f" · RAM {ram_gb()} GB · tiết kiệm RAM: {'bật' if engine.lowmem() else 'tắt'}"
-    print(f"Stickman worker · GPU: {gpu} ({vram} GB){mode} · models: {', '.join(MODELS)}", flush=True)
+    ram = ram_gb()
+    mode = "" if a.dry_run else f" · RAM {ram} GB · tiết kiệm RAM: {'bật' if engine.lowmem() else 'tắt'}"
+    usable = [k for k, v in MODELS.items() if engine.fits(v, vram, ram)]
+    print(f"Stickman worker · GPU: {gpu} ({vram} GB){mode} · models: {', '.join(usable)}", flush=True)
+    t = throttle.info()
+    print(f"Giới hạn GPU: tải ≤ {t['max_load']:g} % · nhiệt độ ≤ {a.max_temp:g} °C "
+          f"(cảm biến: {t['sensor'] or 'không có'}, hiện {t['temp_c'] if t['temp_c'] is not None else '?'} °C)"
+          + (f" · VRAM ≤ {a.vram_fraction:.0%}" if engine.vram_fraction else ""), flush=True)
     print(f"Đang nghe ở cổng {a.port}. Máy có GPU của bạn: dùng http://localhost:{a.port} · "
           f"Colab: dùng URL https://….trycloudflare.com ở ô ③ (KHÔNG dùng 0.0.0.0)", flush=True)
     print(f"TOKEN: {token or '(không đặt)'}", flush=True)

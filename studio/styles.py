@@ -314,8 +314,10 @@ def prompt_budget(provider: str, model: str, params: dict | None = None) -> int 
     m = (model or "").lower()
     if "ltx" in m:
         return int((params or {}).get("max_seq") or 128)
-    if "wan" in m:
+    if "wan" in m or "z-image" in m or "flux2" in m:  # UMT5 / Qwen3 (Z-Image, FLUX.2 klein) đọc 512 token
         return 512
+    if "hunyuan" in m:  # Qwen2.5-VL: đọc prompt dài
+        return None
     if "flux" in m:
         return 256
     if "sdxl" in m:
@@ -325,4 +327,5 @@ def prompt_budget(provider: str, model: str, params: dict | None = None) -> int 
 
 def is_long_prompt_model(model: str) -> bool:
     """Model ảnh đọc được prompt dài (bộ mã hoá T5): mô tả nhân vật đầy đủ, không cần ảnh tham chiếu."""
-    return "flux" in (model or "").lower()
+    m = (model or "").lower()
+    return "flux" in m or "z-image" in m

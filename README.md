@@ -237,17 +237,22 @@ Cùng một worker vẽ được cả **ảnh** lẫn **video**.
 
 | Model | Loại | Ghi chú |
 |---|---|---|
-| `flux-schnell` | chữ → ảnh | **Nên dùng.** FLUX.1-schnell 4-bit (Apache-2.0, không cần tài khoản HF). Đọc prompt dài (~256 token) nên vẽ đúng dáng nhân vật, nhiều nhân vật khác nhau, hành động, bối cảnh. Không nhận ảnh tham chiếu: app đưa mô tả nhân vật đầy đủ vào mọi cảnh. ~1 phút/ảnh trên T4 |
+| `z-image-turbo` | chữ → ảnh | **Nên dùng trên card 12 GB trở lên.** Z-Image-Turbo 6B (Apache-2.0), 9 bước, ảnh đẹp và đúng bố cục hơn FLUX.1-schnell/SDXL. Transformer GGUF Q8_0. Không nhận ảnh tham chiếu. Cần GPU ≥ 10 GB, RAM ≥ 20 GB |
+| `flux2-klein-4b` | chữ/ảnh → ảnh | FLUX.2 klein 4B (Apache-2.0), 4 bước. Nhận **tối đa 4 ảnh tham chiếu** (nhân vật, bối cảnh) để giữ nhân vật giống nhau giữa các cảnh. Cần GPU ≥ 10 GB, RAM ≥ 20 GB |
+| `flux-schnell` | chữ → ảnh | **Nên dùng trên Colab T4.** FLUX.1-schnell 4-bit (Apache-2.0, không cần tài khoản HF). Đọc prompt dài (~256 token) nên vẽ đúng dáng nhân vật, nhiều nhân vật khác nhau, hành động, bối cảnh. Không nhận ảnh tham chiếu: app đưa mô tả nhân vật đầy đủ vào mọi cảnh. ~1 phút/ảnh trên T4 |
 | `sdxl` | chữ → ảnh | SDXL + IP-Adapter: lấy màu lông, chất liệu, nét vẽ từ ảnh nhân vật nhưng không chép bố cục. Chỉ đọc ~75 token đầu prompt, hay trộn 2 nhân vật thành một. Dùng khi cần bám ảnh tham chiếu |
 | `ltx-video-0.9.5-i2v` | ảnh → video | **Nên dùng cho kiểu Flow trên T4.** LTX-Video 0.9.5, 768×448, 24 fps, tối đa 6 giây/đoạn. Nhận **ảnh đầu + ảnh cuối** và **nối dài từ 17 khung cuối**. Dùng chung T5 với 0.9.1, notebook tải trước trong nền |
 | `ltx-video-i2v` | ảnh → video | LTX-Video 0.9.1, 768×448 (dọc 448×768), không có tiếng. Model ~25 GB, notebook tải trước trong nền. Hay nhoè khi nhân vật cử động nhanh |
-| `wan2.2-ti2v-5b` | ảnh → video | Wan 2.2 TI2V 5B, 1280×704 (dọc 704×1280), 24 fps, tối đa 5 giây/cảnh. Chuyển động đẹp hơn LTX. Model ~34 GB, chỉ hiện khi GPU ≥ 20 GB (Colab L4, G4, A100, H100), notebook tải trước trong nền |
+| `wan2.2-i2v-a14b-480p-fast` | ảnh (đầu + cuối) → video | **Nên dùng cho video trên card 12 GB.** Wan 2.2 I2V 14B chưng cất 4 bước (lightx2v), dạng GGUF; 832×480 (dọc 480×832), 16 fps, tối đa 5 giây. Chuyển động mượt, nhân vật ít biến dạng hơn hẳn Wan 5B/1.3B. Nhận **ảnh đầu + ảnh cuối**. Tải ~31 GB. Cần GPU ≥ 10 GB, RAM ≥ 28 GB |
+| `wan2.2-i2v-a14b-720p-fast` | ảnh (đầu + cuối) → video | Như trên nhưng 1280×720, bản chưng cất mới (04/2026) chi tiết hơn, chậm ~3 lần. Chỉ hiện khi GPU ≥ 16 GB |
+| `hunyuanvideo1.5-i2v-480p-distilled` | ảnh → video | HunyuanVideo 1.5 I2V 8.3B chưng cất 8 bước, 848×480, 24 fps, tối đa 5 giây; mặt và nhân vật rõ. Card < 24 GB: nạp nf4. Tải ~35 GB. Giấy phép Tencent không cho dùng ở EU/Anh/Hàn Quốc |
+| `wan2.2-ti2v-5b` | ảnh → video | Wan 2.2 TI2V 5B, 1280×704 (dọc 704×1280), 24 fps, tối đa 5 giây/cảnh. Model ~34 GB, hiện khi GPU ≥ 11 GB và RAM ≥ 20 GB (card 12–20 GB: đưa từng khối lên GPU khi chạy nên chậm). Notebook tải trước trong nền khi GPU ≥ 20 GB |
 | `wan2.1-i2v-14b-480p` / `-fast` | ảnh → video | Wan 2.1 I2V 14B, 832×480, 16 fps. Rất nặng (~90 GB, không tải trước), chỉ hiện khi GPU ≥ 38 GB. Bản `-fast` dùng LoRA lightx2v 4 bước |
 | `wan2.1-flf2v-14b-720p` | ảnh đầu + cuối → video | Wan 2.1 FLF2V 14B, 1280×720, 16 fps, tối đa 5 giây. Rất nặng (~80 GB, không tải trước), chỉ hiện khi GPU ≥ 38 GB (nên A100 80 GB / H100) |
 | `ltx-video` | chữ → video | thử nghiệm, 768×448 |
 | `wan2.1-t2v-1.3b` | chữ → video | thử nghiệm, 832×480, chậm hơn. Không nhận ảnh nên không giữ được nhân vật |
 
-**Độ dài prompt model mở đọc được** (phần sau bị bỏ): LTX 256 token (worker bản 7; bản cũ 128), Wan 512, FLUX 256, SDXL ~225. Tab 2️⃣ báo cảnh nào có prompt dài quá. Prompt cho model mở luôn đặt nhân vật + hành động lên đầu. Model API (Veo, Omni, Kling, Nano Banana…) đọc hàng nghìn token.
+**Độ dài prompt model mở đọc được** (phần sau bị bỏ): LTX 256 token (worker bản 7; bản cũ 128), Wan 512, Z-Image/FLUX.2 klein 512, FLUX.1 256, SDXL ~225. Tab 2️⃣ báo cảnh nào có prompt dài quá. Prompt cho model mở luôn đặt nhân vật + hành động lên đầu. Model API (Veo, Omni, Kling, Nano Banana…) đọc hàng nghìn token.
 
 Text encoder T5-XXL được nạp **một lần**, dạng 4-bit tính bằng fp32 (~3 GB, không tràn số trên T4), dùng chung cho FLUX và LTX. Nếu ảnh/video ra toàn màu đen (fp16 tràn số), worker tự nạp lại model ở bf16 và tạo lại.
 
@@ -268,19 +273,59 @@ Lưu ý:
 - **Video trên Colab miễn phí là thử nghiệm.** Clip đầu tiên phải tải ~27 GB, mỗi clip vài phút, và có thể báo thiếu bộ nhớ. Nếu dùng, chỉ để **1 cảnh chạy song song**.
 - Colab miễn phí giới hạn số giờ GPU mỗi ngày và có thể ngắt kết nối. Mỗi lần chạy lại, **URL và TOKEN đều đổi**, nên phải dán lại vào app.
 
-### Máy có card NVIDIA (nên có ≥ 16 GB VRAM)
+### Máy có card NVIDIA (Windows, card ≥ 12 GB VRAM, RAM ≥ 32 GB)
+
+Ví dụ RTX 3060 12 GB, RTX 4070/5070 12 GB, card 16–24 GB càng tốt. Cần:
+
+- **Driver NVIDIA mới** (bản 570 trở lên; RTX 50xx bắt buộc). Kiểm tra bằng `nvidia-smi`: dòng `CUDA Version` phải ≥ 12.8.
+- **Python 3.12** (https://www.python.org/downloads/, tick *Add python.exe to PATH*).
+- **Ổ đĩa trống ~100 GB** cho model (mặc định lưu ở `%USERPROFILE%\.cache\huggingface`; muốn để ổ khác thì đặt biến môi trường `HF_HOME`, vd `D:\hf`).
+- RTX 50xx (Blackwell) chỉ chạy được với PyTorch bản **CUDA ≥ 12.8** (`cu128`, `cu130`…). Bản `cu124` cũ báo lỗi *no kernel image*.
+
+**Cài một lần:** bấm đúp `worker\setup_local_gpu.bat`. Script tạo môi trường riêng `worker\.venv`, tự chọn bản PyTorch hợp với
+driver (`cu132`/`cu130`/`cu128`), cài diffusers, gguf, bitsandbytes, nvidia-ml-py… rồi chạy thử một phép tính trên GPU.
+Chạy lại script để cập nhật thư viện. Muốn chọn bản PyTorch: `powershell -ExecutionPolicy Bypass -File worker\setup_local_gpu.ps1 -Cuda cu128`.
+
+**Mỗi lần dùng:** bấm đúp `worker\run_local_gpu.bat`. Cửa sổ in ra URL `http://localhost:8000` và TOKEN (tạo một lần, lưu ở
+`worker\local_token.txt`, lần sau giữ nguyên). Đóng cửa sổ = tắt worker.
+
+Trong app: tab ⚙️ Kết nối → **Máy có card NVIDIA** → URL `http://localhost:8000` và TOKEN → **🔌 Kết nối**. Mục tạo ảnh
+dùng chung worker. Chọn model:
+
+| Việc | Model nên dùng trên card 12 GB | Thời gian (ước tính, chưa đo trên máy thật) |
+|---|---|---|
+| Video từ ảnh khung hình (ảnh đầu, hoặc ảnh đầu + cuối) | `wan2.2-i2v-a14b-480p-fast` | ~3–8 phút/clip 5 giây; clip đầu thêm 5–15 phút tải + nạp model |
+| Video, phương án 2 | `hunyuanvideo1.5-i2v-480p-distilled` | ~5–12 phút/clip 5 giây |
+| Ảnh khung hình | `z-image-turbo` | ~15–40 giây/ảnh |
+| Ảnh giữ nhân vật theo ảnh mẫu | `flux2-klein-4b` | ~15–40 giây/ảnh |
+
+Thời gian là ước tính từ số liệu cộng đồng (RTX 3060/4070 chạy Wan 2.2 14B 4 bước ~6 phút/clip qua ComfyUI), chưa đo
+trên RTX 5070; worker còn nghỉ thêm ~18 % để giữ tải 85 %. Đổi model tốn thời gian nạp lại (30 giây – vài phút), nên
+tạo hết ảnh rồi mới tạo video. Nếu Windows báo thiếu RAM, tăng *virtual memory* (page file) lên ~32 GB hoặc đóng bớt
+chương trình.
+
+**Giữ GPU mát, không chạy 100 %:** mặc định worker giữ tải GPU trung bình ≤ 85 % (sau mỗi lượt chạy transformer/VAE nghỉ
+một chút) và tạm dừng giữa các bước khi GPU nóng hơn 83 °C. `GET /health` (mục `throttle`) cho xem nhiệt độ, % tải hiện
+tại và tổng thời gian đã nghỉ. Đổi bằng tham số khi chạy, vd:
+
+```powershell
+worker\run_local_gpu.bat --max-load 75 --max-temp 80     # mát hơn, chậm hơn
+worker\run_local_gpu.bat --vram-fraction 0.9             # chừa 10 % VRAM cho Windows, trình duyệt
+worker\run_local_gpu.bat --gguf-quant Q5_K_M             # mức GGUF của Wan 2.2 14B (mặc định theo RAM: 32 GB → Q4_K_M)
+worker\run_local_gpu.bat --max-load 100 --max-temp 0     # tắt giới hạn
+```
+
+Cài tay (Linux hoặc không dùng script):
 
 ```powershell
 cd worker
-pip install -U torch --index-url https://download.pytorch.org/whl/cu124
-pip install -U diffusers transformers accelerate bitsandbytes sentencepiece ftfy imageio imageio-ffmpeg pillow
-python stickman_worker.py --port 8000 --token <mật-khẩu-tự-đặt>
+pip install -U torch torchvision --index-url https://download.pytorch.org/whl/cu130   # RTX 50xx: cu128 trở lên
+pip install -U diffusers transformers accelerate bitsandbytes gguf peft sentencepiece protobuf ftfy imageio imageio-ffmpeg pillow psutil nvidia-ml-py
+python stickman_worker.py --port 8000 --token <mật-khẩu-tự-đặt> --max-load 85 --max-temp 83
 ```
 
-Trong app: tab ⚙️ Kết nối → **Máy có card NVIDIA** → URL `http://localhost:8000` và token vừa đặt → **Kết nối**.
-Card nhỏ hơn 16 GB thì thêm `--offload sequential` (chậm hơn). Card từ 24 GB trở lên thì thêm `--offload none` (nhanh hơn).
-
-Muốn thử kết nối mà không cần GPU: `python stickman_worker.py --dry-run`. Worker trả về clip giả.
+Worker tự liệt kê model vừa GPU/RAM của máy. Card 24 GB trở lên thì thêm `--offload none` (nhanh hơn với LTX/Wan 1.3B).
+Muốn thử kết nối mà không cần GPU: `python stickman_worker.py --dry-run`. Worker trả về ảnh/clip giả.
 
 ## File và thư mục
 
