@@ -22,7 +22,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from studio import config, media, qa
+from studio import config, gflow, media, qa
 from studio.base import Provider, ProviderError
 from studio.llm import CLI_ENV, LLM_GROUPS, LLM_PROVIDERS, CLIProvider
 from studio.project import Project, active_shots, list_projects
@@ -59,12 +59,18 @@ MODEL_PREFS = {  # model mặc định gợi ý sau khi kết nối (nếu có t
     "colab": ["ltx-video-i2v", "ltx-video"], "local": ["ltx-video-i2v", "ltx-video"],
     "colab_img": ["flux", "sdxl"], "local_img": ["flux", "sdxl"],
     "agy_img": ["neon-low", "flash", "-low"], "agy_cli": ["neon-high", "pro-high", "neon"],
+    "gflow": ["omni-1.2-flash", "veo-lite"], "gflow_img": ["nano2"],
+    "muapi": ["seedance-v1.5-pro-i2v-fast", "seedance-v1.5-pro-t2v-fast", "seedance"],
+    "muapi_img": ["nano-banana-2-1-edit", "nano-banana-2-edit", "-edit"],
 }
 # tự chạy trên GPU của mình hoặc dùng gói đăng ký sẵn có (Antigravity, ChatGPT Plus): không tính phí theo ảnh
 CLI_IMG = ("agy_img", "codex_img")  # vẽ bằng CLI theo gói (Antigravity, Codex)
-COST_FREE = FREE | {"colab", "local", "colab_img", "local_img", *CLI_IMG}
-MULTI_REF_IMG = (*CLI_IMG, "gemini_img", "fal_img", "openai_img")  # vẽ theo nhiều ảnh mẫu cùng lúc (thứ tự ưu tiên)
+PLAN_IMG = (*CLI_IMG, "gflow_img")  # vẽ theo gói đăng ký, nhận nhiều ảnh mẫu (thêm Google Flow qua gflow-cli)
+COST_FREE = FREE | {"colab", "local", "colab_img", "local_img", "gflow", *PLAN_IMG}  # gflow: credit Flow của gói
+# vẽ theo nhiều ảnh mẫu cùng lúc (thứ tự ưu tiên)
+MULTI_REF_IMG = (*PLAN_IMG, "gemini_img", "fal_img", "muapi_img", "openai_img")
 LINKED = {"colab": "colab_img", "colab_img": "colab", "local": "local_img", "local_img": "local"}  # chung 1 worker
+TWINS = {**LINKED, "gflow": "gflow_img", "gflow_img": "gflow"}  # kết nối một mục thì kiểm tra luôn mục còn lại
 I2V_HINTS = ("image-to-video", "i2v", "img2vid", "image2video", "reference-to-video", "flf2v")
 
 
@@ -149,7 +155,7 @@ def model_selector(p: Provider, key: str, filt=None) -> str:
     return choice
 
 
-def open_login_window(p: CLIProvider) -> None:
+def open_login_window(p: Provider) -> None:
     """Mở một cửa sổ terminal mới để đăng nhập CLI (đăng nhập qua trình duyệt)."""
     subprocess.Popen(p.login_command(), creationflags=subprocess.CREATE_NEW_CONSOLE, env={**os.environ, **CLI_ENV})
 
@@ -162,13 +168,15 @@ def provider_card(p: Provider) -> None:
         if not p.available or p.pid in ("demo",):
             return
         cli_ready = True
-        if isinstance(p, CLIProvider) and p.kind != "custom":
+        is_cli = isinstance(p, CLIProvider) and p.kind != "custom"
+        is_gflow = p.pid in ("gflow", "gflow_img")  # gflow-cli: cài như CLI, đăng nhập Google một lần qua trình duyệt
+        if is_cli or is_gflow:
             try:
-                st.caption(f"💻 Đã cài: `{p.exe()}`")
+                st.caption(f"💻 Đã cài: `{p.exe() if is_cli else gflow.exe(p.setting('exe'))}`")
             except ProviderError:
-                cli_ready = False
+                cli_ready = is_gflow  # gflow: còn ô nhập đường dẫn để tự chỉ tới file
                 st.warning("Chưa cài CLI này. Chạy lệnh sau trong terminal rồi bấm Kết nối:")
-                st.code(p.install, language="powershell")
+                st.code(p.install if is_cli else gflow.INSTALL, language="powershell")
         new_key = None
         if p.key_env:
             new_key = st.text_input(f"API key `{p.key_env}`", value=config.get_key(p.key_env), type="password",
@@ -180,15 +188,18 @@ def provider_card(p: Provider) -> None:
             if s.key != "model":
                 new_settings[s.key] = st.text_input(s.label, value=p.setting(s.key), key=f"set_{p.pid}_{s.key}", help=s.help)
         bcols = st.columns(2)
-        if isinstance(p, CLIProvider) and p.kind != "custom" and cli_ready:
+        if (is_cli or is_gflow) and cli_ready:
             if bcols[1].button("🔑 Mở cửa sổ đăng nhập", key=f"login_{p.pid}",
                                help="Mở terminal để đăng nhập tài khoản (qua trình duyệt). Xong thì bấm Kết nối."):
-                open_login_window(p)
-                st.toast("Đã mở cửa sổ đăng nhập. Đăng nhập xong hãy bấm 🔌 Kết nối.")
+                try:
+                    open_login_window(p)
+                    st.toast("Đã mở cửa sổ đăng nhập. Đăng nhập xong hãy bấm 🔌 Kết nối.")
+                except ProviderError as e:
+                    st.error(str(e))
         if bcols[0].button("🔌 Kết nối", key=f"btn_{p.pid}", type="primary", disabled=not cli_ready):
             if p.key_env and new_key is not None and new_key.strip() != config.get_key(p.key_env):
                 config.save_key(p.key_env, new_key)
-            twin = {**VIDEO, **IMG}.get(LINKED.get(p.pid, ""))
+            twin = {**VIDEO, **IMG}.get(TWINS.get(p.pid, ""))
             for k, v in new_settings.items():
                 config.set_setting(p.setting_key(k), v.strip())
                 if twin:
@@ -1201,7 +1212,7 @@ with tabs[2]:
     else:
         V = D["video"]
         I = D.setdefault("image", {"provider": "", "price_per_image": 0.04, "use_ref": True})
-        I2V_CAPABLE = {"fal", "replicate", "veo", "omni", "sora", "colab", "local", "demo"}
+        I2V_CAPABLE = {"fal", "replicate", "veo", "omni", "sora", "colab", "local", "demo", "gflow", "muapi"}
 
         # ---------- nguồn video
         vids = [p.pid for p in VIDEO_PROVIDERS if p.available]
@@ -1239,11 +1250,13 @@ with tabs[2]:
                 st.warning("Chưa kết nối. Vào tab ⚙️ Kết nối, nhập key/URL và bấm Kết nối.")
             else:
                 filt = None
-                if V["provider"] in ("fal", "replicate", "colab", "local"):
+                if V["provider"] == "muapi":  # MuAPI ghi rõ nhóm của từng model
+                    filt = lambda m: vp.takes_image(m) == use_image  # noqa: E731
+                elif V["provider"] in ("fal", "replicate", "colab", "local"):
                     filt = (lambda m: any(h in m for h in I2V_HINTS)) if use_image else \
                         (lambda m: not any(h in m for h in I2V_HINTS))
                 model = model_selector(vp, K(f"vmodel_{int(use_image)}"), filt)
-                if use_image and model and V["provider"] in ("fal", "replicate"):
+                if use_image and model and V["provider"] in ("fal", "replicate", "muapi"):
                     st.caption("Đang lọc các model image-to-video.")
         if model and model != V.get("model"):
             V["model"] = model
@@ -1261,8 +1274,19 @@ with tabs[2]:
                     V["params"] = {}
                 V["params_for"] = params_for
                 need_save_editor(K("vparams"))
-            if V["provider"] == "omni" and not V.get("price_per_second"):
-                V["price_per_second"] = vp.PRICE.get(V["params"].get("resolution", "720p"), 0.07)
+            # giá tham khảo theo model + tham số (Omni: bảng giá; MuAPI: báo giá đúng lúc tính tiền), tra 1 lần mỗi
+            # lần đổi model/khung hình/độ dài; dự án cũ đã có giá người dùng nhập thì giữ nguyên
+            price_for = f"{V['provider']}|{model}|{params_for}"
+            if V.get("price_for") != price_for and V["provider"] not in COST_FREE:
+                if V.get("price_for") or not V.get("price_per_second"):
+                    try:
+                        pps = vp.price_per_second(model, V["params"])
+                    except Exception:
+                        pps = None
+                    if pps is not None:
+                        V["price_per_second"] = pps
+                        need_save_editor(K("price_0"))
+                V["price_for"] = price_for
         try:
             vprops = vp.schema(model) if model else {}
         except Exception:
@@ -1360,11 +1384,11 @@ with tabs[2]:
                         if I["provider"] in LINKED:
                             st.caption("Ảnh vẽ trên GPU của worker, miễn phí. Ảnh đầu tiên lâu (tải model ~8 GB); "
                                        "worker vẽ lần lượt từng ảnh.")
-                        elif I["provider"] in CLI_IMG:
+                        elif I["provider"] in PLAN_IMG:
                             st.caption("Vẽ bằng công cụ tạo ảnh có sẵn trong gói đăng ký: không tính tiền theo ảnh, "
                                        "mỗi ảnh ~1–2 phút. Nhận nhiều ảnh mẫu cùng lúc (nhân vật + phong cách).")
                 if CAST_IMG and I["provider"] not in MULTI_REF_IMG:
-                    better = next((IMG[x].label for x in CLI_IMG if is_ok(x)), None)
+                    better = next((IMG[x].label for x in PLAN_IMG if is_ok(x)), None)
                     st.warning("⚠️ Nguồn ảnh này " + ("chỉ nhận 1 ảnh mẫu (SDXL) hoặc không nhận ảnh mẫu (FLUX)"
                                                       if I["provider"] in LINKED else "không nhận ảnh mẫu") +
                                ", nên nhân vật sẽ không giống video gốc bằng. " +
@@ -1728,8 +1752,8 @@ with tabs[2]:
             if V["provider"] == "fal" and cols[1].button("Tra giá fal.ai", key=K("falprice")):
                 hint = vp.price_hint(model)
                 st.info(f"Giá fal.ai: {hint}" if hint else "Không tra được giá tự động, xem trang model trên fal.ai.")
-            elif V["provider"] == "omni":
-                cols[1].caption("Giá Omni: " + vp.price_hint(model))
+            elif V["provider"] in ("omni", "muapi", "gflow") and model:
+                cols[1].caption("Giá: " + vp.price_hint(model))
             conc = cols[2].slider("Số cảnh chạy song song", 1, 4, 2, key=K("conc"))
             secs = sum(sum(scene_parts(i)) for i in todo)  # số giây model thật sự tạo (tính tiền)
             cost = secs * V["price_per_second"]

@@ -65,6 +65,13 @@ Tab này có 4 ô. Với mỗi ô: chọn dịch vụ → bấm **🔌 Kết n�
 | 🎬 **Tạo video** | **Google Colab (Wan / LTX…)** | Dán URL + TOKEN từ notebook (xem bên dưới). Ô 🖼️ *Google Colab* tự kết nối theo |
 | 🔊 **Giọng đọc** | **Edge TTS (miễn phí)** | Không cần key |
 
+**Tuỳ chọn thay cho Colab** (video đẹp hơn, không cần GPU):
+
+| Cách | Làm một lần | Chi phí |
+|---|---|---|
+| **Google Flow qua gflow-cli** (Veo 3.1 Lite, Omni 1.2 Flash; ảnh Nano Banana) | Chạy `uv tool install gflow-cli` trong PowerShell → ô 🎬 chọn **Google Flow qua gflow-cli** → **🔑 Mở cửa sổ đăng nhập**, đăng nhập Google → **🔌 Kết nối**. Nên điền **Giới hạn credit mỗi clip**. Ô 🖼️ chọn **Google Flow qua gflow-cli (Nano Banana)** → Kết nối | Credit Flow của gói Google AI Pro/Ultra. ⚠️ Không phải API chính thức của Google, dùng với tài khoản bạn chấp nhận rủi ro |
+| **MuAPI – Open Generative AI** (Kling, Seedance, Veo 3.1, Wan, Vidu…; ảnh Nano Banana 2) | Lấy key ở muapi.ai/access-keys → dán vào ô `MUAPI_API_KEY` → Kết nối (ô 🖼️ MuAPI dùng chung key) | Trả tiền theo lượt từ ví MuAPI; app tự tra giá khi chọn model |
+
 ### Mở worker trên Google Colab (mỗi lần làm video)
 
 1. Vào https://colab.research.google.com → **File → Upload notebook** → chọn `worker/stickman_colab.ipynb`.
@@ -141,8 +148,10 @@ Bỏ qua bước này nếu bạn chỉ muốn tự mô tả phong cách (chọn
 ### 5.1 Chọn nguồn
 
 - **Nguồn tạo video**: **Google Colab**, model `ltx-video-0.9.5-i2v` (T4) hoặc `wan2.2-ti2v-5b` (L4/G4/A100).
+  - Hoặc **Google Flow qua gflow-cli**: model `omni-1.2-flash` (3–15 giây, nhận ảnh đầu + ảnh cuối tối đa 10 giây) hoặc `veo-lite` (4/6/8 giây).
+  - Hoặc **MuAPI**: tích ô ảnh khung hình thì danh sách chỉ còn model image-to-video (vd `seedance-v1.5-pro-i2v-fast`); ô **Giá** được điền sẵn theo báo giá của MuAPI.
 - Tích **🖼️ Bắt đầu từ ảnh khung hình** để giữ nhân vật giống nhau giữa các cảnh.
-- (Tuỳ chọn) **🎯 Ảnh đầu + ảnh cuối cho mỗi shot**: hành động đúng ý hơn. Cách này vẽ gấp đôi số ảnh. Chỉ dùng được với `ltx-video-0.9.5-i2v` hoặc `wan2.1-flf2v-14b-720p`.
+- (Tuỳ chọn) **🎯 Ảnh đầu + ảnh cuối cho mỗi shot**: hành động đúng ý hơn. Cách này vẽ gấp đôi số ảnh. Trên Colab chỉ dùng được với `ltx-video-0.9.5-i2v` hoặc `wan2.1-flf2v-14b-720p`; Google Flow (gflow-cli) và nhiều model MuAPI (Seedance, Kling, Veo 3.1, Vidu…) cũng nhận ảnh đầu + ảnh cuối.
 - **Nguồn tạo ảnh**: **Antigravity CLI** (hoặc **Codex CLI** khi ở nhà).
 - **Lấy nhân vật từ**: **📚 Ảnh nhân vật từ tài liệu**. Mỗi shot gửi kèm ảnh của đúng những nhân vật có trong shot đó.
 
@@ -233,6 +242,10 @@ Ghi chú:
 | Colab báo thiếu bộ nhớ | Để 1 cảnh chạy song song. Dùng LTX trên T4; Wan cần L4/G4/A100 |
 | Video không có nhạc dù chọn Tự động | Skill chưa có đoạn nhạc: bấm **🎧 Nghe & cắt tiếng** ở tab 1️⃣, hoặc dùng ⚙️ Thiết đặt |
 | Edge TTS lỗi | App tự thử lại 6 lần. Đợi một lúc rồi xuất lại; các câu đã đọc được giữ trong cache |
+| gflow báo *Chưa đăng nhập Google* | Bấm **🔑 Mở cửa sổ đăng nhập** ở thẻ Google Flow, đăng nhập lại rồi **🔌 Kết nối** |
+| gflow từ chối vì vượt giới hạn credit | Flow báo giá cao hơn ô **Giới hạn credit mỗi clip**: tăng giới hạn, chọn `veo-lite`, hoặc giảm độ dài shot. Không tốn credit |
+| gflow báo lỗi sau khi Google đổi Flow | Cập nhật: `uv tool upgrade gflow-cli`. Vẫn lỗi thì dùng Colab hoặc MuAPI |
+| MuAPI báo hết tiền / key sai | Nạp ví ở muapi.ai, kiểm tra key ở tab ⚙️ Kết nối |
 | **📁 Chọn thư mục…** không hiện hộp thoại | Hộp thoại có thể nằm sau cửa sổ trình duyệt. Hoặc dán thẳng đường dẫn vào ô bên cạnh |
 
 ---
