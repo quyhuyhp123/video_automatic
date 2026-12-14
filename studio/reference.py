@@ -25,6 +25,7 @@ import json
 import re
 import shutil
 import time
+import uuid
 import zipfile
 from pathlib import Path
 from typing import Callable
@@ -726,8 +727,27 @@ def cut_sound(src: Path, start: float, end: float, dst: Path, music: bool = Fals
     return dst
 
 
-def cut_sounds(items, sources: list[dict], folder: Path, cast: list[dict], log: Log) -> list[dict]:
-    """Cắt các đoạn âm thanh AI đã nghe ra (mốc giờ theo file media thứ k) thành sounds/sndNN.wav."""
+def _same_sound(old: list[dict], taken: set[str], src_no: int, kind: str, start: float, end: float) -> str | None:
+    """Id của đoạn cũ trùng đoạn mới (cùng nguồn, cùng loại, chồng lên ≥ 50 % đoạn ngắn hơn) chưa ai nhận."""
+    best, best_ov = None, 0.0
+    for s in old:
+        if s.get("id") in taken or s.get("source") != src_no or s.get("kind") != kind:
+            continue
+        try:
+            s0, s1 = float(s["start"]), float(s["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        ov = min(end, s1) - max(start, s0)
+        if ov > 0 and ov >= 0.5 * min(end - start, s1 - s0) and ov > best_ov:
+            best, best_ov = s["id"], ov
+    return best
+
+
+def cut_sounds(items, sources: list[dict], folder: Path, cast: list[dict], log: Log,
+               old: list[dict] | None = None, new_id: Callable[[], str] | None = None) -> list[dict]:
+    """Cắt các đoạn âm thanh AI đã nghe ra (mốc giờ theo file media thứ k) thành sounds/sndNN.wav.
+    Nghe lại (old = thư viện cũ): đoạn trùng đoạn cũ giữ id cũ, để kịch bản đã gắn "snd03" vẫn phát đúng tiếng;
+    đoạn mới nhận id mới từ new_id()."""
     av = _media_list(sources, folder)
     names = {c["name"].lower(): c["id"] for c in cast}
     out: list[dict] = []
@@ -756,7 +776,8 @@ def cut_sounds(items, sources: list[dict], folder: Path, cast: list[dict], log: 
             end = min(end, total)
         if any(kk == k and min(end, e) - max(start, s) > 0.5 * (end - start) for kk, s, e in used):
             continue  # trùng đoạn đã cắt
-        sid = f"snd{len(out) + 1:02d}"
+        sid = (_same_sound(old or [], {s["id"] for s in out}, src_no, kind, start, end)
+               or (new_id() if new_id else f"snd{len(out) + 1:02d}"))
         try:
             cut_sound(src, start, end, folder / "sounds" / f"{sid}.wav", music=kind == "music")
         except media.MediaError as e:
@@ -817,32 +838,74 @@ def refresh(llm: LLMProvider, ref: dict, parts: set[str], log: Log = lambda _: N
         cast = _parse_cast(data.get("cast"), frames)
         if not cast:
             raise ProviderError("AI không tìm ra nhân vật nào: " + json.dumps(data, ensure_ascii=False)[:200])
-        _keep_ids(cast, a.get("cast") or [])
+        _keep_ids(cast, a)
         shutil.rmtree(folder / "characters", ignore_errors=True)
         locate_cast(llm, cast, folder, log)
         a["cast"] = cast
     if want_sounds and watched:
+        for s in a.get("sounds") or []:  # đoạn cũ không được nghe lại thì id của nó cũng không cấp lại
+            _retire(a, "sound", s["id"])
         shutil.rmtree(folder / "sounds", ignore_errors=True)
-        a["sounds"] = cut_sounds(data.get("sounds"), ref.get("sources", []), folder, a.get("cast", []), log)
+        a["sounds"] = cut_sounds(data.get("sounds"), ref.get("sources", []), folder, a.get("cast", []), log,
+                                 old=a.get("sounds") or [], new_id=lambda: _new_id(a, "sound"))
         a["music"] = str(data.get("music") or a.get("music") or "").strip()
         a["sound_notes"] = str(data.get("sound_notes") or a.get("sound_notes") or "").strip()
     save(ref)
     return ref
 
 
-def _keep_ids(cast: list[dict], old: list[dict]) -> None:
-    """Tìm lại nhân vật: nhân vật trùng tên với dàn cũ giữ id cũ (kịch bản đã viết ghi "cast": ["c2"] và thư viện âm
-    thanh ghi "character": "c2" vẫn trỏ đúng người); nhân vật mới nhận id chưa ai dùng."""
-    by_name = {str(c.get("name", "")).strip().lower(): c["id"] for c in old}
-    taken = {c["id"] for c in old}
+def _keep_ids(cast: list[dict], a: dict) -> None:
+    """Tìm lại nhân vật: nhân vật trùng tên (hoặc tên cũ trước khi đổi) với dàn cũ a["cast"] giữ id cũ (kịch bản đã
+    viết ghi "cast": ["c2"] và thư viện âm thanh ghi "character": "c2" vẫn trỏ đúng người); nhân vật mới nhận id chưa
+    từng dùng."""
+    by_name: dict[str, dict] = {}
+    for o in a.get("cast") or []:
+        _retire(a, "cast", o["id"])  # người cũ không tìm lại được: id của họ không cấp lại
+        for n in [o.get("name", ""), *(o.get("aka") or [])]:
+            by_name.setdefault(str(n).strip().lower(), o)
+    used: set[str] = set()
     for c in cast:
-        cid = by_name.pop(c["name"].strip().lower(), None)
-        c["id"] = cid or ""
-    n = max([int(i[1:]) for i in taken if i[1:].isdigit()] or [0])
+        o = by_name.get(c["name"].strip().lower())
+        c["id"] = o["id"] if o and o["id"] not in used else ""
+        if c["id"]:
+            used.add(c["id"])
+            if o.get("aka"):
+                c["aka"] = list(o["aka"])
     for c in cast:
         if not c["id"]:
-            n += 1
-            c["id"] = f"c{n}"
+            c["id"] = _new_id(a, "cast")
+
+
+def _new_id(a: dict, kind: str) -> str:
+    """Id mới chưa từng dùng trong bộ tài liệu ("cast" → c7, "sound" → snd12), kể cả id đã xoá: kịch bản cũ ghi id
+    của nhân vật/tiếng đã xoá không bị trỏ nhầm sang người/tiếng thêm sau. Bộ đếm lưu ở a["id_seq"]."""
+    prefix, items = ("c", a.get("cast")) if kind == "cast" else ("snd", a.get("sounds"))
+    seq = a.setdefault("id_seq", {})
+    nums = [int(x["id"][len(prefix):]) for x in items or []
+            if str(x.get("id", "")).startswith(prefix) and x["id"][len(prefix):].isdigit()]
+    n = max([int(seq.get(kind, 0)), *nums]) + 1
+    seq[kind] = n
+    return f"c{n}" if kind == "cast" else f"snd{n:02d}"
+
+
+def _retire(a: dict, kind: str, xid: str) -> None:
+    """Xoá nhân vật/tiếng: ghi số của id vào bộ đếm để id đó không được cấp lại (xem _new_id)."""
+    num = xid[1:] if kind == "cast" else xid[3:]
+    if num.isdigit():
+        seq = a.setdefault("id_seq", {})
+        seq[kind] = max(int(seq.get(kind, 0)), int(num))
+
+
+def current_names(text: str, cast: list[dict]) -> str:
+    """Prompt viết lúc nhân vật còn tên cũ → tên hiện tại (tên cũ lưu ở "aka" khi đổi tên). Không đổi tên cũ đang là
+    tên của một nhân vật khác."""
+    now = {c["name"].strip().lower() for c in cast}
+    for c in cast:
+        for old in c.get("aka") or []:
+            if old.strip() and old.strip().lower() not in now:
+                text = re.sub(rf"(?<!\w){re.escape(old.strip())}(?!\w)", lambda _m, n=c["name"]: n, text,
+                              flags=re.IGNORECASE)
+    return text
 
 
 def can_listen(llm: LLMProvider, ref: dict | None) -> bool:
@@ -879,8 +942,21 @@ def load_ref(folder: Path) -> dict | None:
 
 
 def new_ref(name: str, goal: str, sources: list[dict], analysis: dict) -> dict:
-    return {"version": 2, "name": name, "created": time.strftime("%Y-%m-%d %H:%M"), "goal": goal,
+    return {"version": 2, "uid": uuid.uuid4().hex[:12], "name": name, "created": time.strftime("%Y-%m-%d %H:%M"), "goal": goal,
             "sources": sources, "analysis": analysis}
+
+
+def ref_uid(ref: dict | None) -> str:
+    """Mã riêng của bộ tài liệu (giữ nguyên khi lưu nháp thành skill, chép sang máy khác). Kịch bản ghi lại mã này:
+    đổi sang bộ tài liệu khác thì id nhân vật/tiếng trong kịch bản (c1, snd02) không còn đúng người/tiếng.
+    Bộ tài liệu cũ chưa có mã: tạo và lưu lần đầu được hỏi."""
+    if not ref:
+        return ""
+    if not ref.get("uid"):
+        ref["uid"] = uuid.uuid4().hex[:12]
+        if ref.get("_dir"):
+            save_ref(ref_dir(ref), ref)
+    return ref["uid"]
 
 
 def list_skills() -> list[str]:
@@ -1062,9 +1138,10 @@ def restore_crop(ref: dict, cid: str) -> None:
 
 
 def add_cast_member(ref: dict, name: str, look: str) -> dict:
-    cast = ref.setdefault("analysis", {}).setdefault("cast", [])
-    n = 1 + max([int(c["id"][1:]) for c in cast if c["id"][1:].isdigit()] or [0])
-    c = new_member(f"c{n}", name.strip()[:40] or f"Character {n}", look.strip(), main=not cast)
+    a = ref.setdefault("analysis", {})
+    cast = a.setdefault("cast", [])
+    cid = _new_id(a, "cast")
+    c = new_member(cid, name.strip()[:40] or f"Character {cid[1:]}", look.strip(), main=not cast)
     cast.append(c)
     save(ref)
     return c
@@ -1072,6 +1149,9 @@ def add_cast_member(ref: dict, name: str, look: str) -> dict:
 
 def update_cast_member(ref: dict, cid: str, **fields) -> None:
     c = _member(ref, cid)
+    new = str(fields.get("name") or "").strip()
+    if new and new.lower() != c["name"].strip().lower():  # đổi tên: nhớ tên cũ để sửa prompt đã viết (current_names)
+        c["aka"] = [n for n in dict.fromkeys([c["name"], *(c.get("aka") or [])]) if n.lower() != new.lower()][:5]
     if fields.get("main"):
         for o in ref["analysis"]["cast"]:
             o["main"] = False
@@ -1086,6 +1166,7 @@ def remove_cast_member(ref: dict, cid: str) -> None:
     if c.get("image"):
         (ref_dir(ref) / c["image"]).unlink(missing_ok=True)
     cast.remove(c)
+    _retire(ref["analysis"], "cast", cid)
     if cast and not any(x.get("main") for x in cast):
         cast[0]["main"] = True
     save(ref)
@@ -1110,9 +1191,9 @@ def add_sound(ref: dict, source_no: int, start: float, end: float, label: str, k
     src = dict(media_paths(ref)).get(source_no)
     if not src:
         raise ProviderError("Nguồn này không còn bản sao video/âm thanh để cắt.")
-    sounds = ref.setdefault("analysis", {}).setdefault("sounds", [])
-    n = 1 + max([int(s["id"][3:]) for s in sounds if s["id"][3:].isdigit()] or [0])
-    sid = f"snd{n:02d}"
+    a = ref.setdefault("analysis", {})
+    sounds = a.setdefault("sounds", [])
+    sid = _new_id(a, "sound")
     end = min(end, media.duration(src))
     if end - start < 0.1:
         raise ProviderError("Đoạn cắt quá ngắn.")
@@ -1132,6 +1213,7 @@ def remove_sound(ref: dict, sid: str) -> None:
         if s["id"] == sid:
             (ref_dir(ref) / s["file"]).unlink(missing_ok=True)
             sounds.remove(s)
+            _retire(ref["analysis"], "sound", sid)
     save(ref)
 
 

@@ -52,6 +52,16 @@ class ProviderError(RuntimeError):
     pass
 
 
+QUOTA_RE = re.compile(r"quota|resource[_ ]exhausted|not enough credits|insufficient (?:credits|balance)|usage limit"
+                      r"|limit: 0\b|out of credits", re.IGNORECASE)
+
+
+def is_quota_error(msg: str) -> bool:
+    """Lỗi hết hạn mức / hết credit của nguồn (Antigravity, Flow, Codex, Gemini...): thử tiếp các việc còn lại chỉ
+    nhận cùng lỗi đó."""
+    return bool(QUOTA_RE.search(msg or ""))
+
+
 def _hint_429(msg: str) -> str:
     """Giải thích lỗi 429 bằng tiếng Việt (đặt lên đầu vì giao diện có thể cắt bớt thông báo dài)."""
     if "free_tier" in msg and re.search(r"limit: 0\b", msg):

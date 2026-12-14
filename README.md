@@ -76,6 +76,8 @@ Thay vì tự mô tả phong cách, bạn đưa mẫu cho AI xem:
 
 **Sửa nhân vật** (mục **🎭 Sửa nhân vật**): đổi tên, ngoại hình, nhân vật chính; chọn khung hình khác và kéo vùng cắt; tải ảnh của bạn thay vào; thêm / xoá nhân vật. **🔎 Tìm lại nhân vật** cho AI làm lại từ đầu. Tài liệu phân tích bằng bản cũ (chưa có ảnh nhân vật) bấm **🔎 Tìm nhân vật** là có.
 
+Mỗi nhân vật có mã riêng (`c1`, `c2`…) và mỗi tiếng một mã (`snd01`…); kịch bản ghi nhân vật/tiếng của từng shot bằng mã này. Mã đã xoá không bao giờ được cấp lại; **🔎 Tìm lại nhân vật** và **🎧 Nghe lại** giữ mã cũ cho nhân vật cùng tên và đoạn tiếng trùng đoạn cũ. Đổi tên nhân vật: prompt đã viết tự dùng tên mới (bảng kịch bản hiện tên mới, bấm **Lưu kịch bản** là ghi luôn). Kịch bản viết với bộ tài liệu/skill khác: app cảnh báo, đoán nhân vật theo tên trong prompt và không dùng tiếng động của bộ cũ.
+
 **✨ Vẽ lại ảnh sạch, nền trơn** (cũng trong **🎭 Sửa nhân vật**): ảnh cắt từ video hay dính nhân vật khác, chữ, nền rối. Bấm **✨ Vẽ lại <tên>** hoặc **✨ Vẽ lại sạch tất cả**: AI (Antigravity, Codex, Gemini, fal.ai /edit hoặc OpenAI) vẽ lại đúng nhân vật đó theo ảnh cắt, đứng một mình, toàn thân, nền xám trơn, không chữ. Ảnh sạch thay cho ảnh cắt khi vẽ từng shot (kết quả giống nhân vật hơn). Ảnh cắt gốc vẫn được giữ: bấm **↩️ Dùng lại ảnh cắt từ video** để quay lại. Vẽ lại lần nữa luôn vẽ theo ảnh cắt gốc.
 
 **Thư viện âm thanh** (mục **🔊 Thư viện âm thanh từ video gốc**): nghe thử, xoá, **✂️ tự cắt thêm** một đoạn (chọn nguồn, từ giây – đến giây), **🎧 Nghe lại & cắt lại** bằng Antigravity. ⚠️ Âm thanh và nhạc cắt từ video của người khác: chỉ dùng khi bạn có quyền.

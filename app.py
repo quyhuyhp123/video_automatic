@@ -23,7 +23,7 @@ import pandas as pd
 import streamlit as st
 
 from studio import config, director, gflow, media, qa
-from studio.base import Provider, ProviderError
+from studio.base import Provider, ProviderError, is_quota_error
 from studio.llm import CLI_ENV, LEVEL_LABEL, LLM_GROUPS, LLM_PROVIDERS, CLIProvider, split_level
 from studio.project import Project, active_shots, list_projects
 from studio.render import SUBS_BURN, SUBS_NONE, SUBS_SOFT, render_language
@@ -326,6 +326,7 @@ def run_jobs(indices: list, work, conc: int, status, on_ok, on_err, what: str = 
     label = label or (lambda i: f"{what} {i + 1}")
     q: queue.Queue = queue.Queue()
     lines = {i: "⏳ chờ..." for i in indices}
+    stopped = ""  # nguồn hết hạn mức / hết credit → bỏ các việc chưa chạy (chạy tiếp chỉ nhận cùng lỗi)
     with ThreadPoolExecutor(conc) as ex:
         futs = {ex.submit(work, i, lambda m, i=i: q.put((i, m))): i for i in indices}
         pending = set(futs)
@@ -336,13 +337,22 @@ def run_jobs(indices: list, work, conc: int, status, on_ok, on_err, what: str = 
                 lines[i] = "🔄 " + m
             for f in done:
                 i = futs[f]
+                if f.cancelled():
+                    lines[i] = "⏹ chưa chạy (nguồn đã hết hạn mức)"
+                    continue
                 try:
                     on_ok(i, f.result())
                     lines[i] = "✅ xong"
                 except Exception as e:
                     on_err(i, e)
                     lines[i] = f"❌ {str(e)[:300]}"
-            status.markdown(chr(10).join(f"- **{label(i)}**: {lines[i]}" for i in indices))
+                    if not stopped and is_quota_error(str(e)):
+                        stopped = str(e)[:200]
+                        for g in pending:
+                            g.cancel()
+            note = (chr(10) + chr(10) + "⏹ **Đã dừng các việc còn lại: nguồn hết hạn mức / hết credit.** Chờ hạn mức "
+                    "hồi lại, hoặc đổi nguồn ở tab ⚙️ Kết nối, rồi bấm tạo lại: app chỉ làm phần còn thiếu.") if stopped else ""
+            status.markdown(chr(10).join(f"- **{label(i)}**: {lines[i]}" for i in indices) + note)
 
 
 def qa_caption(res: dict) -> str:
@@ -692,13 +702,25 @@ def with_characters(visual: str, txt: str) -> str:
     return f"{visual} Characters: {txt}."
 
 
+def script_ids_ok() -> bool:
+    """Id nhân vật/tiếng (c1, snd02) ghi trong kịch bản thuộc bộ tài liệu đang dùng không. Kịch bản viết với bộ tài
+    liệu khác (đã đổi skill) → không dùng id: đoán nhân vật theo tên trong prompt, bỏ tiếng động."""
+    want = D.get("script_ref") or ""
+    return not want or not REF or refm.ref_uid(REF) == want
+
+
+def named(text: str) -> str:
+    """Prompt viết lúc nhân vật còn tên cũ → tên hiện tại (đổi tên ở 🎭 Sửa nhân vật)."""
+    return refm.current_names(text, (REF.get("analysis") or {}).get("cast") or []) if REF and text else text
+
+
 def shot_cast_ids(sh: dict, cast: list[dict]) -> list[str]:
     """Nhân vật (id) trong một shot: kịch bản ghi sẵn ("cast"); kịch bản cũ thì đoán theo tên trong prompt, không
     thấy ai thì là nhân vật chính."""
     ids = {c["id"] for c in cast}
-    if isinstance(sh.get("cast"), list):
+    if isinstance(sh.get("cast"), list) and script_ids_ok():
         return [i for i in sh["cast"] if i in ids]
-    text = (sh.get("prompt") or "").lower()
+    text = named(sh.get("prompt") or "").lower()
     found = [c["id"] for c in cast if c["name"].lower() in text]
     if not found and cast:
         main = next((c for c in cast if c.get("main")), cast[0])
@@ -735,6 +757,8 @@ def skill_music(ref: dict | None) -> dict | None:
 def sfx_library() -> tuple[dict, int]:
     """(id → file) của skill và số chỗ kịch bản gắn tiếng (cột 🔊)."""
     files = {s["id"]: str(s["path"]) for s in refm.sounds_of(REF)}
+    if not script_ids_ok():  # kịch bản gắn tiếng của bộ tài liệu khác
+        return files, 0
     cues = sum(1 for sc in proj.scenes for sh in scene_shots(sc) for f in sh.get("sfx") or []
                if isinstance(f, dict) and f.get("id") in files)
     return files, cues
@@ -1168,6 +1192,7 @@ with tabs[1]:
                                       tier=TIER, direct=D["director"], log=wstat.write)
                 D["title"] = res["title"] or D["name"]
                 D["director_notes"] = res.get("notes") or []
+                D["script_ref"] = refm.ref_uid(REF)  # id nhân vật/tiếng trong kịch bản thuộc bộ tài liệu này
                 if res["character"] and used["kind"] != "stick":  # 2D/3D/tuỳ chỉnh: nhân vật hợp với chủ đề
                     D["character"] = res["character"]
                     need_save_editor(K("character"))
@@ -1203,7 +1228,13 @@ with tabs[1]:
             help="Nhân vật nào có trong shot (ảnh của họ được gửi kèm khi vẽ) và tiếng nào trong thư viện âm thanh phát "
                  "ở giây thứ mấy của shot, dạng snd03@1.5 (cách nhau dấu phẩy).")
         name_of = {c["id"]: c["name"] for c in CAST}
-        id_of = {c["name"].lower(): c["id"] for c in CAST} | {c["id"]: c["id"] for c in CAST}
+        id_of = ({n.strip().lower(): c["id"] for c in CAST for n in c.get("aka") or []}
+                 | {c["name"].lower(): c["id"] for c in CAST} | {c["id"]: c["id"] for c in CAST})
+        ids_ok = script_ids_ok()
+        if not ids_ok and proj.scenes:
+            st.warning("⚠️ Kịch bản này viết với bộ tài liệu/skill khác: nhân vật được đoán theo tên trong prompt, "
+                       "tiếng động 🔊 của bộ cũ không dùng. Kiểm tra cột nhân vật rồi bấm **💾 Lưu kịch bản** để gắn "
+                       "với bộ tài liệu đang dùng.")
         SH = [f"Shot {j + 1} (EN)" for j in range(nsh)]
         EN = [f"Shot {j + 1} · cuối (EN)" for j in range(nsh)] if show_end else []
         CS = [f"Shot {j + 1} · nhân vật" for j in range(nsh)] if show_cs and CAST else []
@@ -1214,13 +1245,14 @@ with tabs[1]:
             row = {"id": s["id"], "Lời thoại": s["narration"].get(pl, "")}
             for j in range(nsh):
                 x = shots[j] if j < len(shots) else {}
-                row[SH[j]] = x.get("prompt", "")
+                row[SH[j]] = named(x.get("prompt", ""))  # nhân vật đã đổi tên → hiện tên mới (lưu là ghi luôn)
                 if show_end:
-                    row[EN[j]] = x.get("end", "")
+                    row[EN[j]] = named(x.get("end", ""))
                 if CS:
                     row[CS[j]] = ", ".join(name_of[i] for i in shot_cast_ids(x, CAST)) if x.get("prompt") else ""
                 if FX:
-                    row[FX[j]] = ", ".join(f"{f['id']}@{f['at']:g}" for f in x.get("sfx") or [] if f.get("id") in SNDS)
+                    row[FX[j]] = ", ".join(f"{f['id']}@{f['at']:g}" for f in x.get("sfx") or []
+                                           if ids_ok and f.get("id") in SNDS)
             row["Âm thanh (EN)"] = s.get("sound", "")
             rows.append(row)
         per_shot = [c for j in range(nsh) for c in [SH[j], *(EN[j:j + 1]), *(CS[j:j + 1]), *(FX[j:j + 1])]]
@@ -1282,6 +1314,8 @@ with tabs[1]:
                 sc["sound"] = cell(row, "Âm thanh (EN)")
                 new_scenes.append(sc)
             D["scenes"] = new_scenes
+            if CS or FX:  # cột nhân vật/tiếng vừa lưu theo bộ tài liệu đang dùng
+                D["script_ref"] = refm.ref_uid(REF)
             proj.save()
             reset_scene_editor()
             st.success("Đã lưu.")
@@ -1631,6 +1665,7 @@ with tabs[2]:
                         char_txt = (cast_text(pairs) if pairs else "") if cast_mode else D["character"]
                         tail = ("|ref:" + ref_sig + "|" + D["aspect"]
                                 + ("|cast:" + "".join(fhash(p) for p in cast_refs) if cast_mode else ""))
+                        sh = {**sh, "prompt": named(sh["prompt"]), "end": named(sh.get("end", ""))}  # tên nhân vật mới
                         visual = end_visual(sh.get("end", ""), sh["prompt"]) if end else sh["prompt"]
                         if worker_img and not worker_multi:  # model mở: cảnh + hành động lên đầu; FLUX: tả đủ nhân vật.
                             # Không nhận ảnh khung hình làm tham chiếu: ảnh cuối vẽ cùng seed với ảnh đầu
@@ -1791,7 +1826,7 @@ with tabs[2]:
             vid_cast = bool(CAST_IMG) and I.get("char_src", "ref") == "ref"  # nhân vật lấy từ tài liệu
 
             def video_prompt(s: dict, sh: dict) -> str:
-                visual, char = sh["prompt"], D["character"]
+                visual, char = named(sh["prompt"]), D["character"]
                 if vid_cast:  # mô tả đúng những nhân vật có trong shot (không có ai thì không chèn nhân vật chính)
                     txt = cast_text([(CAST_BY_ID[x]["name"], CAST_BY_ID[x]["look"]) for x in shot_cast_ids(sh, CAST_IMG)])
                     char, visual = "", (with_characters(visual, txt) if txt else visual)

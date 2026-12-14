@@ -235,7 +235,7 @@ Ghi chú:
 | Hiện tượng | Cách xử lý |
 |---|---|
 | Codex báo `all_accounts_blocked` | Mạng công ty chặn. Dùng ở mạng nhà |
-| Antigravity vẽ chậm hoặc báo hết hạn mức | Mỗi ảnh ~1–2 phút và tính vào hạn mức của tài khoản. Giảm **Vẽ tối đa**, giảm số ảnh song song, hoặc đợi hạn mức hồi lại |
+| Antigravity vẽ chậm hoặc báo hết hạn mức | Mỗi ảnh ~1–2 phút và tính vào hạn mức của tài khoản. Gặp lỗi hết hạn mức / hết credit, app dừng các ảnh (clip) chưa chạy thay vì thử từng cái. Giảm **Vẽ tối đa**, giảm số ảnh song song, hoặc đợi hạn mức hồi lại / đổi nguồn rồi bấm tạo lại: app chỉ làm phần còn thiếu |
 | Ảnh có dấu ✦ nhỏ ở góc dưới phải | Dấu của Nano Banana (Antigravity). Có thể cắt bớt khi xuất, hoặc vẽ bằng Codex |
 | Nhân vật vẽ ra không giống | Dùng **✨ Vẽ lại ảnh sạch, nền trơn** cho nhân vật. Kiểm tra cột nhân vật của shot. Bật **🔍 AI kiểm tra** |
 | Colab không kết nối được | Ô cuối notebook còn chạy không? URL/TOKEN đã dán bản mới nhất chưa? |
