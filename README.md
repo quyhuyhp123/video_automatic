@@ -26,6 +26,19 @@ Lần chạy đầu tiên (chưa có thư mục `.venv`), cả hai cách đều 
 
 Muốn thử hết quy trình mà không tốn tiền: nguồn video **Ảnh tĩnh + zoom/lia máy**, nguồn ảnh **Demo**, giọng **Edge TTS** hoặc **Piper**. Ảnh demo chỉ là người que kèm chữ mô tả, nên video chưa đẹp, nhưng mọi bước đều chạy thật.
 
+## 🎬 Đạo diễn AI (tab 1️⃣)
+Bật sẵn ô **🎬 Đạo diễn AI duyệt lại kịch bản**. Sau bản nháp, **cùng mô hình AI đã chọn ở bước 1** đóng vai đạo diễn và viết lại kịch bản:
+- mở bài cuốn hơn, cảnh nào cũng đẩy câu chuyện đi tiếp;
+- prompt từng shot chi tiết hơn: ngoại hình, màu áo, đạo cụ, nơi chốn, hướng sáng;
+- giữ liền mạch giữa các shot;
+- chọn cỡ cảnh và góc máy có chủ đích.
+
+Dưới nút viết kịch bản có ghi chú ngắn về những gì đạo diễn đã sửa.
+
+- **Chi phí:** dùng CLI theo gói (Antigravity, Codex, Claude Code) thì không tốn tiền theo lượt, chỉ tính vào hạn mức. Dùng API key thì tốn thêm 1 lượt gọi. Mỗi lần duyệt mất khoảng 1–3 phút; nên chọn mức **High**.
+- **Chuyển động hợp với model video:** chọn *🤖 Tự đoán* (theo nguồn video ở bước 2), *💪 Model mạnh* (Google Flow, Omni, Veo, Kling…) hoặc *🧩 Model mở trên GPU* (Wan, LTX, Hunyuan). Với model mở, đạo diễn chỉ cho mỗi shot một cử động nhỏ, máy quay đứng yên hoặc đẩy chậm, ưu tiên cận và trung cảnh. Nó tránh đi lại, quay người hay chạm nhau, vì đó là lúc model nhỏ làm méo mặt và vỡ dáng nhân vật.
+- **🔍 AI kiểm tra từng clip** (tab 2️⃣, tắt sẵn): AI xem 6 khung hình rải đều của clip và chấm 0–10: nhân vật có giữ nguyên không, có méo, vỡ hay nhoè không. Dưới 7 điểm thì app tạo lại clip với câu sửa lỗi (vd *Static camera, slow motion*) và giữ clip điểm cao nhất. Mặc định làm tối đa 2 lần, mỗi lần tạo lại tốn thêm thời gian GPU hoặc credit.
+
 ## Phong cách: ngẫu nhiên, 2D và 3D
 
 Ô **Phong cách** ở tab 1️⃣ có 4 nhóm:
@@ -173,6 +186,10 @@ Bảng **⚙️ Thiết đặt**:
 
 **Viết kịch bản (LLM)**
 - Dùng gói đăng ký, không cần API key: Claude Code CLI, Codex CLI (ChatGPT Plus), Antigravity CLI (`agy`, có cả Gemini, Claude và GPT), Gemini CLI, hoặc một CLI tuỳ chỉnh (Ollama…).
+- **Chọn model và mức suy nghĩ:** ở tab ⚙️ Kết nối (và ô Model ở tab 2️⃣ khi vẽ ảnh bằng CLI), chọn dòng model rồi chọn mức.
+  - **Antigravity**: Gemini 4 Neon, Hydrogen, Carbon, Claude…, mức Low / Medium / High / XHigh.
+  - **Codex**: GPT-6.2-Sol, 6.1-Sol, 6-Sol, 5.6-Sol, Astra, Terra, Luna…, mức Low … Ultra. Danh sách lấy từ danh mục mà Codex tự tải về.
+  - Viết kịch bản và đạo diễn nên dùng **High**. Vẽ ảnh nên dùng **Low** (mặc định), vì ảnh do Nano Banana hoặc GPT Image vẽ, mức cao chỉ làm chậm.
 - Ở tab Kết nối: chọn **nhà cung cấp** → chọn **cách đăng nhập** (💻 CLI hoặc 🔑 API key) → bấm **Kết nối**. CLI chưa đăng nhập thì bấm **🔑 Mở cửa sổ đăng nhập**.
 - Dùng API key: Claude, OpenAI, Gemini, hoặc API tương thích OpenAI (OpenRouter, Ollama…).
 

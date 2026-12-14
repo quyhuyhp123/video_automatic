@@ -22,13 +22,13 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from studio import config, gflow, media, qa
+from studio import config, director, gflow, media, qa
 from studio.base import Provider, ProviderError
-from studio.llm import CLI_ENV, LLM_GROUPS, LLM_PROVIDERS, CLIProvider
+from studio.llm import CLI_ENV, LEVEL_LABEL, LLM_GROUPS, LLM_PROVIDERS, CLIProvider, split_level
 from studio.project import Project, active_shots, list_projects
 from studio.render import SUBS_BURN, SUBS_NONE, SUBS_SOFT, render_language
 from studio.script import MAX_SHOTS, generate_script, parse_sfx, shots_per_scene, translate
-from studio.image import (IMAGE_PROVIDERS, cast_text, character_portrait_prompt, character_sheet_prompt, end_visual,
+from studio.image import (IMAGE_PROVIDERS, CLIImage, cast_text, character_portrait_prompt, character_sheet_prompt, end_visual,
                           endframe_prompt, keyframe_prompt, uses_ref_image)
 from studio.styles import (RANDOM_MODES, STYLES, build_prompt, estimate_tokens, is_long_prompt_model, open_model_prompt,
                            pick_random, prompt_budget)
@@ -132,11 +132,68 @@ def upgrade_model(pid: str, models: list[str], old_models: list[str]) -> None:
         config.set_setting(f"{pid}.model", best)
 
 
+def cli_of(p: Provider) -> CLIProvider | None:
+    """CLI đứng sau một nguồn (mục Viết kịch bản là chính CLI; mục vẽ ảnh bằng CLI dùng CLI đã đăng nhập)."""
+    if isinstance(p, CLIProvider):
+        return p
+    return p._p() if isinstance(p, CLIImage) else None
+
+
+def level_selector(p: Provider, cli: CLIProvider, key: str, models: list[str]) -> str:
+    """Chọn dòng model (agy: Neon / Hydrogen / Carbon...; Codex: GPT-6.2-Sol, 6.1, 6, 5.6...) rồi chọn mức suy nghĩ
+    (Low … XHigh). agy ghi mức vào tên model (gemini-4-neon-high); Codex lưu mức riêng ở cài đặt 'effort'."""
+    current = p.setting("model")
+    if cli.kind == "agy":
+        fam, lvl = split_level(current)
+    else:
+        fam, lvl = current, p.setting("effort") or getattr(p, "effort", "")
+    is_img = isinstance(p, CLIImage)
+    fams = [f for f in cli.families(models) if f]
+    options = list(dict.fromkeys([fam, "", *fams])) + ["✏️ Tự nhập..."]
+    c1, c2 = st.columns([3, 2])
+    choice = c1.selectbox("Model", options, index=0, key=f"{key}_fam",
+                          format_func=lambda o: cli.family_label(o) if o else "(mặc định của CLI)")
+    if choice == "✏️ Tự nhập...":
+        choice = c1.text_input("Tên model", value=current, key=f"{key}_txt").strip()
+        if cli.kind == "agy":  # tên tự nhập đã gồm mức (vd gemini-4-neon-high)
+            if choice != current:
+                config.set_setting(f"{p.pid}.model", choice)
+            return choice
+    levels = cli.model_levels(models, choice) if choice or cli.kind == "codex" else []
+    if cli.kind == "codex" and not is_img:
+        levels = ["", *levels]  # "" = theo config.toml của Codex
+    if levels:
+        want = lvl if lvl in levels else ("low" if is_img and "low" in levels else
+                                          "high" if "high" in levels and cli.kind == "agy" else levels[0])
+        level = c2.selectbox("Mức suy nghĩ", levels, index=levels.index(want), key=f"{key}_lvl_{choice}",
+                             format_func=lambda x: LEVEL_LABEL.get(x, x) if x else "(mặc định của CLI)",
+                             help="Low: nhanh, tốn ít hạn mức. High/XHigh: suy nghĩ kỹ hơn, chậm hơn. "
+                                  + ("Vẽ ảnh nên để Low (ảnh do công cụ vẽ ảnh làm)." if is_img else
+                                     "Viết kịch bản / đạo diễn nên để High."))
+    else:
+        level = ""
+    if cli.kind == "agy":
+        model = f"{choice}-{level}" if level else choice
+        if level and model not in models and choice in models:
+            model = choice
+        if model != current:
+            config.set_setting(f"{p.pid}.model", model)
+        return model
+    if choice != current:
+        config.set_setting(f"{p.pid}.model", choice)
+    if level != p.setting("effort"):
+        config.set_setting(f"{p.pid}.effort", level)
+    return choice
+
+
 def model_selector(p: Provider, key: str, filt=None) -> str:
     """Chọn model từ danh sách lấy được lúc kết nối (có thể lọc), hoặc tự nhập."""
     models = conn(p.pid).get("models", [])
     if filt:
         models = [m for m in models if filt(m)]
+    cli = cli_of(p)
+    if cli is not None and cli.has_levels and not filt:
+        return level_selector(p, cli, key, models)
     current = p.setting("model")
     if filt and current and not filt(current) and models:
         current = pick_default(p.pid, models)
@@ -1065,12 +1122,38 @@ with tabs[1]:
         D["character"] = st.text_input("Nhân vật chính (tiếng Anh)", D["character"], key=K("character"))
     proj.save()
 
+    # ---------- đạo diễn AI: duyệt lại kịch bản + lên shot theo sức của model video
+    with st.container(border=True):
+        dc = st.columns([3, 3])
+        D["director"] = dc[0].toggle(
+            "🎬 Đạo diễn AI duyệt lại kịch bản", bool(D.get("director", True)), key=K("director"),
+            help="Sau bản nháp, cùng mô hình AI ở trên đóng vai đạo diễn: làm mở bài cuốn hơn, prompt từng shot chi "
+                 "tiết hơn (ngoại hình, đạo cụ, ánh sáng), giữ liền mạch giữa các shot và chỉnh chuyển động hợp với "
+                 "model video. Thêm 1 lượt gọi AI (~1–3 phút); CLI theo gói (Antigravity, Codex, Claude) không tốn "
+                 "tiền theo lượt.")
+        tier_keys = list(director.TIERS)
+        cur_tier = D.get("motion_tier") if D.get("motion_tier") in tier_keys else "auto"
+        D["motion_tier"] = dc[1].selectbox(
+            "Chuyển động hợp với model video", tier_keys, index=tier_keys.index(cur_tier), key=K("motion_tier"),
+            format_func=director.TIERS.get,
+            help="Model mở nhỏ (Wan 5B, LTX, Hunyuan trên Colab / card NVIDIA) dễ méo mặt, vỡ dáng khi nhân vật đi "
+                 "lại, quay người hay máy quay chạy nhanh: chọn mục này để mỗi shot chỉ có một cử động nhỏ, máy quay "
+                 "ổn định, ưu tiên cận cảnh. Google Flow / Omni / Veo / Kling chịu được hành động phức tạp.")
+        planned = D["video"].get("provider") or next(
+            (p.pid for p in VIDEO_PROVIDERS if p.available and not p.single_shot and is_ok(p.pid)), "")
+        TIER = director.motion_tier(planned, D["motion_tier"])
+        if D["motion_tier"] == "auto":
+            dc[1].caption(f"Đang theo: {director.TIERS[TIER]}"
+                          + (f" (nguồn {VIDEO[planned].label.split(' (')[0]})" if planned in VIDEO else ""))
+        if D.get("director_notes"):
+            st.caption("🎬 Lần trước đạo diễn đã sửa: " + " · ".join(D["director_notes"]))
+
     overwrite_ok = True
     if proj.scenes:
         overwrite_ok = st.checkbox("Viết lại sẽ thay toàn bộ kịch bản hiện tại (các clip đã tạo sẽ không khớp nữa)",
                                    key=K("overwrite"))
     if st.button("✍️ Viết kịch bản", type="primary", disabled=not (D["topic"].strip() or REF) or not overwrite_ok):
-        with st.spinner(f"{LLM[D['llm']].label} đang viết kịch bản..."):
+        with st.status(f"{LLM[D['llm']].label} đang viết kịch bản...", expanded=True) as wstat:
             try:
                 used = REF_STYLE if D["style"] == "REF" else STYLES[D.get("style_pick") or D["style"]]
                 res = generate_script(LLM[D["llm"]], D["topic"],
@@ -1078,8 +1161,10 @@ with tabs[1]:
                                       D["aspect"], D["total_seconds"], D["clip_seconds"], D["primary_lang"], D["extra"],
                                       refm.script_context(REF), shot_seconds=D.get("shot_seconds", 0),
                                       cast_ids=[c["id"] for c in refm.cast_of(REF)],
-                                      sound_ids=[s["id"] for s in refm.sounds_of(REF)])
+                                      sound_ids=[s["id"] for s in refm.sounds_of(REF)],
+                                      tier=TIER, direct=D["director"], log=wstat.write)
                 D["title"] = res["title"] or D["name"]
+                D["director_notes"] = res.get("notes") or []
                 if res["character"] and used["kind"] != "stick":  # 2D/3D/tuỳ chỉnh: nhân vật hợp với chủ đề
                     D["character"] = res["character"]
                     need_save_editor(K("character"))
@@ -1751,6 +1836,23 @@ with tabs[2]:
             elif V["provider"] in ("omni", "gflow") and model:
                 cols[1].caption("Giá: " + vp.price_hint(model))
             conc = cols[2].slider("Số cảnh chạy song song", 1, 4, 2, key=K("conc"))
+            # AI kiểm tra clip: xem 6 khung hình của clip, chấm nhân vật có méo / vỡ / nhoè không, hỏng thì tạo lại
+            cqa_ids = [p.pid for p in LLM_PROVIDERS if p.available and is_ok(p.pid) and p.sees_images]
+            want_cqa = I.get("qa_llm") or D.get("llm")
+            cqa_llm = LLM.get(want_cqa if want_cqa in cqa_ids else (cqa_ids[0] if cqa_ids else ""))
+            real_video = not vp.single_shot
+            vq = st.columns([3, 1])
+            V["clip_qa"] = vq[0].checkbox(
+                "🔍 AI kiểm tra từng clip (nhân vật méo / vỡ / nhoè) và tạo lại nếu hỏng",
+                bool(V.get("clip_qa", False)) and bool(cqa_llm) and real_video, key=K("clip_qa"),
+                disabled=not (cqa_llm and real_video),
+                help=(f"{cqa_llm.label} xem 6 khung hình rải đều của clip, chấm 0–10 (giữ nhân vật, không méo, không "
+                      "nhoè); dưới 7 điểm thì tạo lại với câu sửa lỗi (vd chuyển động chậm hơn) và giữ clip tốt nhất. "
+                      "Tạo lại tốn thêm thời gian GPU / credit." if cqa_llm else
+                      "Cần kết nối một mô hình AI xem được ảnh ở tab ⚙️ Kết nối → Viết kịch bản."))
+            V["clip_tries"] = int(vq[1].number_input("Tạo tối đa (lần/clip)", 1, 4, int(V.get("clip_tries", 2)),
+                                                     key=K("clip_tries"), disabled=not V["clip_qa"]))
+            CLIP_QA = cqa_llm if V["clip_qa"] else None
             secs = sum(sum(scene_parts(i)) for i in todo)  # số giây model thật sự tạo (tính tiền)
             cost = secs * V["price_per_second"]
             cols[3].metric("Ước tính chi phí video", f"${cost:.2f}", f"{len(todo)} cảnh · {secs:g}s video", delta_color="off")
@@ -1761,6 +1863,26 @@ with tabs[2]:
             if no_frame:
                 st.warning(f"Các cảnh chưa đủ ảnh khung hình{' (ảnh đầu + ảnh cuối)' if use_end else ''}: {no_frame}. "
                            "Tạo ảnh ở khung phía trên trước.")
+            def checked_clip(i: int, prm: dict, tmp: Path, log) -> None:
+                """make_clip; bật AI kiểm tra clip thì chấm và tạo lại tối đa clip_tries lần, giữ clip điểm cao nhất."""
+                sc, specs = proj.scenes[i], shot_specs(i)
+                prm = {**prm, "_label": f"Cảnh {i + 1}", "_index": i, "_aspect": D["aspect"],
+                       "_caption": sc["visual_prompt"]}
+                if not CLIP_QA:
+                    make_clip(vp, model, specs, prm, tmp, log, target)
+                    sc.pop("clip_qa", None)
+                    return
+
+                def draw(fix: str, path: Path) -> None:
+                    fix = fix.strip().rstrip(".").strip()
+                    make_clip(vp, model, [{**x, "prompt": qa.with_fix(x["prompt"], fix)} for x in specs], prm, path,
+                              log, target)
+
+                sc["clip_qa"] = qa.best_of(
+                    draw, lambda path: qa.check_clip(CLIP_QA, path, " | ".join(x["prompt"] for x in specs)[:1500],
+                                                     D["character"], D["style_anchor"], ref=specs[0].get("image")),
+                    "", tmp, V["clip_tries"], log, pass_score=7)
+
             if st.button(f"🎬 Tạo video ({len(todo)} cảnh)", type="primary", disabled=not todo or bool(no_frame)):
                 params = dict(V["params"])
 
@@ -1768,9 +1890,7 @@ with tabs[2]:
                     sc = proj.scenes[i]
                     out = proj.dir("clips") / f"scene_{sc['id']}.mp4"
                     tmp = out.with_name(out.stem + ".new.mp4")
-                    make_clip(vp, model, shot_specs(i), {**params, "_label": f"Cảnh {i + 1}", "_index": i,
-                                                         "_aspect": D["aspect"], "_caption": sc["visual_prompt"]},
-                              tmp, log, target)
+                    checked_clip(i, params, tmp, log)
                     tmp.replace(out)
                     return out
 
@@ -1815,6 +1935,8 @@ with tabs[2]:
                             st.error("Ảnh: " + errs[0][:300])
                     if clip and clip.exists():
                         st.video(str(clip))
+                        if sc.get("clip_qa"):
+                            st.caption(qa_caption(sc["clip_qa"]).replace("AI chấm", "AI chấm clip"))
                     else:
                         st.caption("Chưa có clip")
                     if sc.get("clip_error"):
@@ -1832,9 +1954,7 @@ with tabs[2]:
                             out = proj.dir("clips") / f"scene_{sc['id']}.mp4"
                             tmp = out.with_name(out.stem + ".new.mp4")
                             try:
-                                make_clip(vp, model, shot_specs(i), {**V["params"], "_label": f"Cảnh {i + 1}", "_index": i,
-                                                                     "_aspect": D["aspect"], "_caption": sc["visual_prompt"]},
-                                          tmp, lambda m: None, target)
+                                checked_clip(i, V["params"], tmp, lambda m: None)
                                 tmp.replace(out)
                                 set_clip(i, out, V["params"])
                             except Exception as e:

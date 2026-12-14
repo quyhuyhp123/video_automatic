@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
+from . import media
 from .llm import LLMProvider, complete_json
 
 PASS_SCORE = 8
@@ -53,7 +54,11 @@ def check_image(llm: LLMProvider, image: Path, visual: str, character: str, styl
     prompt = CHECK_PROMPT.format(visual=visual.strip(), character=character.strip(), style=style.strip(),
                                  others=f"\nOTHER RECURRING CHARACTERS: {others.strip()}" if others.strip() else "",
                                  images=images, ref_rule=" AND LOOKS LIKE ITS REFERENCE PICTURE" if refs else "")
-    data = complete_json(llm, prompt, images=[image, *(p for _, p in refs)])
+    return _result(complete_json(llm, prompt, images=[image, *(p for _, p in refs)]))
+
+
+def _result(data) -> dict:
+    """Chuẩn hoá kết quả chấm: {"score": 0-10, "issues": [...], "fix": câu sửa lỗi ngắn}."""
     if isinstance(data, list):
         data = data[0] if data and isinstance(data[0], dict) else {}
     try:
@@ -86,7 +91,7 @@ def best_of(draw: Callable[[str, Path], None], check: Callable[[Path], dict], pr
         for t in range(max(1, tries)):
             tmp = out.with_name(f"{out.stem}.try{t}{out.suffix}")
             if t:
-                log(f"vẽ lại lần {t + 1}/{tries}: {fix[:120]}")
+                log(f"làm lại lần {t + 1}/{tries}: {fix[:120]}")
             try:
                 draw(with_fix(prompt, fix), tmp)
             except Exception as e:
@@ -94,7 +99,7 @@ def best_of(draw: Callable[[str, Path], None], check: Callable[[Path], dict], pr
                     raise
                 log(f"vẽ lại lỗi, giữ ảnh tốt nhất: {str(e)[:150]}")
                 break
-            log(f"AI đang chấm ảnh (lần {t + 1})…")
+            log(f"AI đang chấm (lần {t + 1})…")
             try:
                 res = check(tmp)
             except Exception as e:  # AI chấm lỗi (hết hạn mức, mạng...) → dùng ảnh này
@@ -121,3 +126,51 @@ def best_of(draw: Callable[[str, Path], None], check: Callable[[Path], dict], pr
     finally:
         for t in range(max(1, tries)):
             out.with_name(f"{out.stem}.try{t}{out.suffix}").unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- AI kiểm tra clip video
+CLIP_PROMPT = """You are a strict quality checker for AI-generated animation clips.
+The attached image is a CONTACT SHEET of {n} frames sampled IN ORDER (left to right, top to bottom) from one generated
+video clip.{ref_note}
+
+SHOT DESCRIPTION: {visual}
+MAIN CHARACTER: {character}
+VISUAL STYLE: {style}
+
+Check, in this order of importance:
+1. Identity stability: the same character keeps the same face, body shape, colors and clothing in every frame (no
+   morphing, melting, swapping or turning into another creature).
+2. Anatomy: no extra/missing limbs, fused or duplicated bodies, broken faces.
+3. Sharpness: frames are not smeared, blurry or full of ghosting compared with the first frame.
+4. The action roughly matches the shot description.
+
+Return ONLY a JSON object:
+{{"score": <integer 0-10>, "issues": ["<short issue>", ...],
+  "fix": "<ONE English sentence of at most 40 words to put at the start of the video prompt to avoid the main problem
+           (e.g. calmer motion, static camera, keep the face stable); empty if nothing to fix>"}}
+Give 8 or more only if points 1-3 are all fine."""
+
+
+def contact_sheet(clip: Path, out: Path, n: int = 6) -> Path:
+    """Ghép n khung hình rải đều của clip thành một ảnh (3 cột) để AI xem cả clip trong một lần."""
+    secs = max(0.5, media.duration(clip))
+    cols = 3
+    rows = -(-n // cols)
+    media.ffmpeg(["-i", str(clip), "-vf", f"fps={n / secs:.4f},scale=480:-2,tile={cols}x{rows}",
+                  "-frames:v", "1", str(out)])
+    return out
+
+
+def check_clip(llm: LLMProvider, clip: Path, visual: str, character: str, style: str,
+               ref: Path | None = None) -> dict:
+    """Chấm clip vừa tạo: nhân vật có giữ nguyên không, có méo/vỡ hình, nhoè không. ref = ảnh khung hình đầu."""
+    sheet = clip.with_name(clip.stem + ".sheet.jpg")
+    try:
+        contact_sheet(clip, sheet)
+        images = [sheet] + ([ref] if ref and Path(ref).exists() else [])
+        prompt = CLIP_PROMPT.format(n=6, visual=visual.strip(), character=character.strip(), style=style.strip(),
+                                    ref_note=(" The SECOND attached image is the intended first frame (the clip must "
+                                              "keep this character design)." if len(images) > 1 else ""))
+        return _result(complete_json(llm, prompt, images=images))
+    finally:
+        sheet.unlink(missing_ok=True)

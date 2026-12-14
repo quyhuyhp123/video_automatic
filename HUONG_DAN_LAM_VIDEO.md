@@ -134,11 +134,12 @@ Bỏ qua bước này nếu bạn chỉ muốn tự mô tả phong cách (chọn
 2. **Phong cách**: có skill thì để **📚 Theo tài liệu tham khảo / skill**. Không có thì chọn 🎲 ngẫu nhiên hoặc một kiểu cụ thể.
 3. **Khung hình**: `9:16` cho TikTok/Shorts, `16:9` cho YouTube.
 4. **Tổng thời lượng (giây)**, **Độ dài mỗi clip nhỏ (giây)**, **Độ dài mỗi shot (giây)**. Ví dụ 32 giây, clip 8 giây, shot 4 giây → 4 cảnh × 2 shot.
-5. Bấm **✍️ Viết kịch bản** (~1 phút).
-6. Sửa trong bảng:
+5. Để bật **🎬 Đạo diễn AI duyệt lại kịch bản**. Ở ô **Chuyển động hợp với model video**, để *🤖 Tự đoán*; nếu làm video bằng Colab hoặc card NVIDIA ở nhà thì chọn *🧩 Model mở trên GPU*. Đạo diễn sẽ giữ mỗi shot một cử động nhỏ để nhân vật không bị méo. Dùng CLI theo gói thì không tốn tiền.
+6. Bấm **✍️ Viết kịch bản** (~1 phút, thêm ~1–3 phút nếu bật đạo diễn). Đọc ghi chú *Lần trước đạo diễn đã sửa…* để biết AI đã đổi gì.
+7. Sửa trong bảng:
    - Mỗi cột **Shot** là một góc máy.
    - Bật **Cột nhân vật & 🔊 tiếng động của từng shot** để xem hoặc sửa ai có mặt trong shot, và tiếng nào phát ở giây nào (vd `snd03@1.5` là tiếng snd03 ở giây 1.5 của shot).
-7. Bấm **💾 Lưu kịch bản**.
+8. Bấm **💾 Lưu kịch bản**.
 
 ---
 
@@ -168,6 +169,7 @@ Bỏ qua bước này nếu bạn chỉ muốn tự mô tả phong cách (chọn
 1. Bấm **🎬 Tạo video (N cảnh)**. Colab miễn phí nên để **Số cảnh chạy song song** = 1.
 2. Clip đầu tiên lâu hơn vì Colab phải nạp model. Các clip sau mất vài phút mỗi clip.
 3. Clip nào chưa ưng thì bấm **🔁 Video** ở cảnh đó.
+4. (Tuỳ chọn) Bật **🔍 AI kiểm tra từng clip**: AI xem 6 khung hình của clip, clip nào nhân vật bị méo, vỡ hay nhoè (dưới 7 điểm) thì app tự tạo lại, tối đa 2 lần. Cách này tốn thêm thời gian GPU, nên hợp với model mở.
 
 > 💡 Nên tạo **hết ảnh trước rồi mới tạo video**: worker Colab chỉ phải đổi model một lần.
 >

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 
+from . import director
 from .base import ProviderError
 from .llm import LLMProvider, complete_json
 from .tts import LANG_ENGLISH_NAME, NO_SPACE_LANGS
@@ -30,9 +31,12 @@ MAX_SHOTS = 4
 def generate_script(llm: LLMProvider, topic: str, style: dict, aspect: str, total_seconds: int,
                     clip_seconds: float, lang: str, extra: str = "", reference: str = "",
                     shot_seconds: float = 0, cast_ids: list[str] | None = None,
-                    sound_ids: list[str] | None = None) -> dict:
+                    sound_ids: list[str] | None = None, tier: str = "", direct: bool = False,
+                    log=lambda m: None) -> dict:
     """cast_ids / sound_ids: id nhân vật và id âm thanh của tài liệu tham khảo (đã liệt kê trong `reference`):
-    mỗi shot ghi nhân vật nào xuất hiện ("cast") và tiếng nào phát lúc nào ("sfx")."""
+    mỗi shot ghi nhân vật nào xuất hiện ("cast") và tiếng nào phát lúc nào ("sfx").
+    tier (strong | open | still): luật chuyển động theo sức của model video (xem director.py).
+    direct: đạo diễn AI duyệt lại bản nháp thêm một lượt (cùng mô hình), trả kèm "notes" là những gì đã sửa."""
     n = max(1, math.ceil(total_seconds / clip_seconds))
     k = shots_per_scene(clip_seconds, shot_seconds)
     per = clip_seconds / k
@@ -71,7 +75,7 @@ REQUIREMENTS
 - Narration language: {LANG_ENGLISH_NAME.get(lang, lang)}. Each scene's narration must be {_length_rule(lang, clip_seconds)}
   so it can be read aloud naturally within {clip_seconds:g} seconds.
 - Strong hook in scene 1, clear story progression, satisfying ending.
-{('- Extra instructions from the user: ' + extra.strip()) if extra.strip() else ''}
+{(director.MOTION_RULES.get(tier, '') + chr(10)) if tier else ''}{('- Extra instructions from the user: ' + extra.strip()) if extra.strip() else ''}
 
 For every shot write "prompt" IN ENGLISH for an image-to-video / text-to-video model, structured like a Google
 Veo / Flow prompt, in this order:
@@ -103,9 +107,24 @@ Also write "character": one English sentence describing the main character's fix
 Output ONLY valid JSON, no markdown, in exactly this shape:
 {{"title": "...", "character": "...", "scenes": [{{"narration": "...", "shots": [{{"prompt": "...", "end": "..."{extra_fields}}}], "sound": "..."}}]}}
 """
+    log("Viết bản nháp kịch bản…")
     data = complete_json(llm, prompt)
     if not isinstance(data, dict) or not isinstance(data.get("scenes"), list) or not data["scenes"]:
         raise ProviderError(f"Kết quả không có danh sách cảnh: {json.dumps(data, ensure_ascii=False)[:300]}")
+    notes: list[str] = []
+    if direct:
+        log("🎬 Đạo diễn AI đang duyệt và viết lại kịch bản…")
+        draft = {**data, "scenes": [{**s, "shots": parse_shots(s, cast_ids, sound_ids, per)}
+                                    for s in data["scenes"] if isinstance(s, dict)]}
+        try:
+            final = director.review(llm, draft, style=style["name"], aspect=aspect, per=per, clip=clip_seconds,
+                                    lang=LANG_ENGLISH_NAME.get(lang, lang), tier=tier or "strong", extra=extra,
+                                    cast_ids=cast_ids, sound_ids=sound_ids)
+            notes = [str(x).strip() for x in final.get("notes") or [] if str(x).strip()][:6]
+            data = {**data, **{k: v for k, v in final.items() if k in ("title", "character") and v},
+                    "scenes": final["scenes"]}
+        except Exception as e:  # đạo diễn lỗi (hết hạn mức, JSON hỏng...) → vẫn dùng bản nháp
+            notes = [f"⚠️ Đạo diễn AI chưa duyệt được ({str(e)[:160]}), đang dùng bản nháp."]
     scenes = []
     for s in data["scenes"]:
         if not isinstance(s, dict):
@@ -115,7 +134,7 @@ Output ONLY valid JSON, no markdown, in exactly this shape:
                        "visual_prompt": shots[0]["prompt"] if shots else "", "shots": shots,
                        "sound": str(s.get("sound", "")).strip()})
     return {"title": str(data.get("title", "")).strip(), "character": str(data.get("character", "")).strip(),
-            "scenes": scenes}
+            "scenes": scenes, "notes": notes}
 
 
 def _ids(raw, allowed: list[str]) -> list[str]:

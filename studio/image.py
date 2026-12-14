@@ -331,6 +331,12 @@ class CLIImage(ImageProvider):
     def _p(self):
         return next(p for p in LLM_PROVIDERS if p.pid == self.cli)
 
+    @property
+    def effort(self) -> str:
+        """Mức suy nghĩ của Codex khi vẽ (agy ghi mức trong tên model). Mặc định Low: ảnh vẫn do công cụ vẽ ảnh
+        làm, mức cao chỉ làm chậm."""
+        return self.setting("effort") or ("low" if self._p().kind == "codex" else "")
+
     def test(self):
         p = self._p()
         try:
@@ -369,7 +375,7 @@ class CLIImage(ImageProvider):
         task = CLI_IMAGE_TASK.format(out="result.png", orient=orient, refs=ref_txt, save=save, prompt=prompt.strip())
         log(f"Đang vẽ ảnh bằng {p.label}…")
         t0 = time.time()
-        answer, folder = p.run_task(task, refs, timeout=900, write=True, model=model or None)
+        answer, folder = p.run_task(task, refs, timeout=900, write=True, model=model or None, effort=self.effort)
         try:
             inputs = {Path(task_file(n, r)).stem for n, r in enumerate(refs, 1)}
             made = sorted((x for x in folder.rglob("*") if x.suffix.lower() in IMAGE_EXT and x.stem not in inputs),
@@ -429,11 +435,13 @@ IMAGE_PROVIDERS: list[ImageProvider] = [
     CLIImage("agy_img", "Antigravity CLI (Nano Banana, theo gói – không tốn tiền theo ảnh)",
              "Dùng tài khoản Antigravity đã đăng nhập ở mục Viết kịch bản. Nano Banana nhận nhiều ảnh tham chiếu nên "
              "giữ nhân vật giống video mẫu. Mỗi ảnh ~1–2 phút, tính vào hạn mức của tài khoản. Bấm Kết nối để vẽ thử "
-             "1 ảnh. Model: nên chọn bản '-low' cho nhanh (chỉ là model điều khiển, ảnh vẫn do Nano Banana vẽ).",
+             "1 ảnh. Chọn dòng model (Neon, Hydrogen, Carbon...) và mức: nên để Low cho nhanh (chỉ là model điều khiển, ảnh "
+             "vẫn do Nano Banana vẽ).",
              settings=[MODEL], cli="agy_cli"),
     CLIImage("codex_img", "Codex CLI (ChatGPT Plus – GPT Image, theo gói)",
              "Dùng tài khoản ChatGPT đã đăng nhập Codex CLI. Bấm Kết nối để vẽ thử 1 ảnh: chỉ báo kết nối được khi "
-             "Codex vẽ ra ảnh thật (một số mạng công ty chặn tài khoản ChatGPT cá nhân).",
+             "Codex vẽ ra ảnh thật (một số mạng công ty chặn tài khoản ChatGPT cá nhân). Chọn dòng model (GPT-6.2-Sol, "
+             "6.1, 6, 5.6...) và mức: nên để Low cho nhanh (ảnh vẫn do GPT Image vẽ).",
              settings=[MODEL], cli="codex_cli"),
     WorkerImage("colab_img", "Google Colab (FLUX / SDXL, miễn phí trên GPU Colab)",
                 "Chạy notebook worker/stickman_colab.ipynb trên Colab. Dùng chung URL + token với Colab ở mục Tạo video. "
