@@ -26,14 +26,14 @@ from studio import config, director, gflow, media, qa
 from studio.base import Provider, ProviderError, is_quota_error
 from studio.llm import CLI_ENV, LEVEL_LABEL, LLM_GROUPS, LLM_PROVIDERS, CLIProvider, split_level
 from studio.project import Project, active_shots, list_projects
-from studio.render import SUBS_BURN, SUBS_NONE, SUBS_SOFT, render_language
+from studio.render import SUBS_BURN, SUBS_NONE, SUBS_SOFT, output_fps, render_language
 from studio.script import MAX_SHOTS, generate_script, parse_sfx, shots_per_scene, translate
 from studio.image import (IMAGE_PROVIDERS, CLIImage, cast_text, character_portrait_prompt, character_sheet_prompt, end_visual,
                           endframe_prompt, keyframe_prompt)
 from studio.styles import (RANDOM_MODES, STYLES, build_prompt, estimate_tokens, is_long_prompt_model, open_model_prompt,
                            pick_random, prompt_budget)
 from studio import reference as refm
-from studio import upscale
+from studio import interp, upscale
 from studio.tts import LANGUAGES, TTS_PROVIDERS, synth_scene
 from studio.video import (CLIP_CHOICES, VIDEO_PROVIDERS, audio_capable, clip_seconds, fit_duration, make_clip,
                           plan_parts)
@@ -2248,6 +2248,26 @@ with tabs[4]:
             if Q["method"] == upscale.M_AI_BEST:
                 st.caption("Nét nhất dùng model ảnh thật (Real-ESRGAN x4plus) cho ảnh tĩnh: khoảng 30 giây/ảnh trên card "
                            "Intel Arc. Video thật vẫn dùng model nhanh vì model này quá chậm cho từng khung hình.")
+            # 🎞️ làm mượt: nội suy khung hình cho clip ít khung/giây hơn video xuất (Wan 16 fps → 24 fps)
+            out_fps = output_fps(proj)
+            low = interp.plan(proj, out_fps)
+            rife_ok, rife_msg = interp.status()
+            Q["smooth"] = st.checkbox(
+                "🎞️ Làm mượt chuyển động: nội suy khung hình (RIFE)", bool(Q.get("smooth", True)) and rife_ok,
+                key=K("qsmooth"), disabled=not rife_ok,
+                help="Clip ít khung/giây hơn video xuất (vd Wan 16 khung/giây, video xuất 24) thì phải lặp khung không "
+                     "đều → chuyển động giật cục. RIFE vẽ khung trung gian nên chuyển động trơn. Chỉ làm mượt, không "
+                     "làm nét; chỗ cắt cảnh giữ nguyên. Chạy trên card đồ hoạ (Vulkan) của máy này, không cần Colab.")
+            if not rife_ok:
+                st.caption("⚠️ " + rife_msg)
+            elif low:
+                rates = sorted({f"{f:g}" for _, f in low})
+                st.caption(f"🎞️ {len(low)} cảnh có {'/'.join(rates)} khung/giây, video xuất {out_fps} khung/giây: "
+                           + ("sẽ vẽ thêm khung trung gian (lần đầu vài giây – vài chục giây mỗi cảnh, lần sau dùng "
+                              "lại). " if Q["smooth"] else "đang tắt → lặp khung, chuyển động có thể giật. ")
+                           + rife_msg + ".")
+            else:
+                st.caption(f"🎞️ Mọi clip đã đủ {out_fps} khung/giây: không cần nội suy.")
             if int(Q["res"]) >= 1440:
                 st.caption("2K/4K: file lớn hơn nhiều và ghép lâu hơn (vài phút). Video thật nguồn thấp (Colab 768×448) "
                            "phóng lên 4K sẽ mượt hơn nhưng không thể có chi tiết như quay 4K thật.")

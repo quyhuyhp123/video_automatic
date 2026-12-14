@@ -8,7 +8,7 @@ import wave
 from pathlib import Path
 from typing import Callable
 
-from . import media, upscale
+from . import interp, media, upscale
 from .base import ProviderError
 from .project import Project, active_shots
 from .tts import NO_SPACE_LANGS, TTSProvider, split_sentences, synth_scene
@@ -155,12 +155,14 @@ def render_language(proj: Project, lang: str, voice_on: bool, subs_mode: str,
     """audio: {"music": đường dẫn nhạc nền | "", "music_volume": 0..1, "ducking": bool,
                "keep_clip_audio": bool, "clip_volume": 0..1,
                "sfx_files": {id âm thanh: đường dẫn} (thư viện của tài liệu), "sfx_volume": 0..1}
-    quality: {"res": 720 | 1080 | 1440 | 2160, "method": upscale.M_*, "sharpen": 0..100}
+    quality: {"res": 720 | 1080 | 1440 | 2160, "method": upscale.M_*, "sharpen": 0..100,
+              "smooth": bool (nội suy khung hình RIFE cho clip ít khung/giây hơn video xuất)}
     sub_langs: ngôn ngữ phụ đề (mặc định = ngôn ngữ giọng đọc). In cứng: tối đa 2 (thứ hai nằm trên đầu khung hình)."""
     audio, quality = audio or {}, quality or {}
     res = int(quality.get("res", 720))
     method = quality.get("method", upscale.M_FAST)
     sharpen = int(quality.get("sharpen", 0))
+    smooth = bool(quality.get("smooth"))
     sub_langs = list(dict.fromkeys(sub_langs if sub_langs is not None else [lang]))
     if subs_mode == SUBS_NONE or not sub_langs:
         subs_mode, sub_langs = SUBS_NONE, []
@@ -203,7 +205,14 @@ def render_language(proj: Project, lang: str, voice_on: bool, subs_mode: str,
     log(f"[{lang}] Chất lượng hình: {upscale.RESOLUTIONS.get(res, res)} · {upscale.METHODS.get(method, method)} · {fps} fps")
     segs = []
     for i, sc in enumerate(scenes):
-        src = upscale.hd_clip(proj, i, sc, aspect, res, method, lambda m: log(f"[{lang}] {m}"), fps=fps)
+        base = None  # làm mượt (nội suy) trước khi phóng to: khung nhỏ → nhanh hơn
+        if smooth and upscale.still_source(proj, i, sc) is None:
+            try:
+                base = interp.smooth_clip(proj.path / sc["clip"], fps, proj.dir("hd"),
+                                          lambda m: log(f"[{lang}] Cảnh {i + 1}: {m}"))
+            except Exception as e:  # thiếu gói/model, card đồ hoạ lỗi… → vẫn xuất bằng clip gốc
+                log(f"[{lang}] ⚠️ Cảnh {i + 1}: không làm mượt được ({str(e)[:200]}); dùng clip gốc.")
+        src = upscale.hd_clip(proj, i, sc, aspect, res, method, lambda m: log(f"[{lang}] {m}"), fps=fps, clip=base)
         log(f"[{lang}] Xử lý hình cảnh {i + 1}/{len(scenes)} ({lengths[i]:.1f}s)")
         seg = work / f"seg_{i + 1:02d}.mp4"
         pad = max(0.0, lengths[i] - media.duration(src)) + 0.1

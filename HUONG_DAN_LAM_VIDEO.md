@@ -209,6 +209,7 @@ Bỏ qua bước này nếu bạn chỉ muốn tự mô tả phong cách (chọn
 3. **Độ phân giải xuất**: TikTok/Shorts dùng 1080p là đủ. **Cách tăng độ nét**:
    - ⚡ Nhanh, hoặc
    - 🧠 AI Real-ESRGAN cho hoạt hình (lâu hơn, nét hơn).
+   - Giữ **🎞️ Làm mượt chuyển động** bật khi dùng clip Wan (16 khung/giây): chuyển động trơn, hết giật.
 4. Bấm **🚀 Xuất video**.
 5. Xem kết quả ở mục **📦 Kết quả**. Bấm **📂 Mở thư mục output** để lấy file `.mp4` và `.srt`.
 

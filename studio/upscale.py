@@ -188,9 +188,11 @@ def plan(proj, res: int, method: str) -> dict:
     return {"stills": stills, "videos": videos, "ai_seconds": secs}
 
 
-def hd_clip(proj, i: int, sc: dict, aspect: str, res: int, method: str, log: Log, fps: int = 30) -> Path:
-    """Trả về clip của cảnh đã ở (hoặc gần) độ phân giải đích. Có cache trong thư mục hd/ của dự án."""
-    clip = proj.path / sc["clip"]
+def hd_clip(proj, i: int, sc: dict, aspect: str, res: int, method: str, log: Log, fps: int = 30,
+            clip: Path | None = None) -> Path:
+    """Trả về clip của cảnh đã ở (hoặc gần) độ phân giải đích. Có cache trong thư mục hd/ của dự án.
+    clip: dùng bản này thay cho clip gốc của cảnh (vd bản đã làm mượt bằng interp.smooth_clip)."""
+    clip = clip or proj.path / sc["clip"]
     w, h = frame_size(aspect, res)
     still = still_source(proj, i, sc)
     if res <= 720 and method == M_FAST:

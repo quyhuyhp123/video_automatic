@@ -166,6 +166,7 @@ Chọn **720p, 1080p, 2K hoặc 4K** và một trong ba cách:
 - AI chạy trên card đồ hoạ qua Vulkan (Intel Arc, AMD, NVIDIA), không cần mạng. Kết quả lưu trong thư mục `hd/` của dự án và dùng lại cho mọi ngôn ngữ và lần xuất sau.
 - **Làm nét thêm** 30–50% là vừa; cao quá sẽ thấy viền gắt.
 - 2K/4K cho file lớn hơn nhiều và ghép lâu hơn (3 cảnh 4K lần đầu khoảng 3 phút trên Intel Core Ultra 7).
+- **🎞️ Làm mượt chuyển động (nội suy khung hình RIFE)**, bật sẵn: clip ít khung/giây hơn video xuất (Wan 16 khung/giây, video xuất 24) được vẽ thêm khung trung gian thay vì lặp khung không đều (giật cục). Chạy trên card đồ hoạ qua Vulkan của máy này (clip 5 giây ~10 giây trên Intel Arc), model `rife-v4.6` (~10 MB) tự tải lần đầu vào `models/`. Chỗ cắt cảnh giữ nguyên, không sinh khung lai. Chỉ làm mượt, không làm nét: nhân vật đã méo trong clip gốc thì vẫn méo.
 
 ## Nhạc nền & tiếng động (tab 3️⃣)
 

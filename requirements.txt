@@ -11,3 +11,4 @@ yt-dlp[default]
 pypdf
 faster-whisper
 realesrgan-ncnn-py
+rife-ncnn-vulkan-python-tntwise
