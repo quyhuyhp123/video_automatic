@@ -521,14 +521,17 @@ def cast_note(cast: list[tuple[str, str]], offset: int = 0) -> str:
 
 
 def keyframe_prompt(style_anchor: str, character: str, visual: str, has_ref: bool, n_style_refs: int = 0,
-                    cast: list[tuple[str, str]] | None = None) -> str:
+                    cast: list[tuple[str, str]] | None = None,
+                    text_only: list[tuple[str, str]] | None = None) -> str:
     """cast = [(tên, mô tả)] theo đúng thứ tự ảnh nhân vật gửi kèm (ảnh cắt từ video gốc); có cast thì thay cho
-    ảnh nhân vật chính của dự án."""
+    ảnh nhân vật chính của dự án. text_only = nhân vật cũng có trong shot nhưng KHÔNG gửi ảnh (chưa có ảnh, hoặc
+    nguồn ảnh nhận ít ảnh mẫu): chỉ tả bằng chữ, không đánh số ảnh."""
     if cast:
         keep = cast_note(cast)
         if n_style_refs:
             keep += " The remaining reference images are style references only." + _style_ref_them(n_style_refs)
-        return (f"{style_anchor} Characters in this shot: {cast_text(cast)}. Scene: {visual}{keep} A single cinematic "
+        return (f"{style_anchor} Characters in this shot: {cast_text([*cast, *(text_only or [])])}. Scene: {visual}"
+                f"{keep} A single cinematic "
                 "frame, full scene composition. No text, no letters, no captions, no speech bubbles.")
     first = "the FIRST reference image" if n_style_refs else "the reference image"
     keep = (f" Keep the main character EXACTLY as in {first}: same head shape, face, proportions, "
@@ -550,10 +553,12 @@ def end_visual(end: str, visual: str) -> str:
 
 
 def endframe_prompt(style_anchor: str, character: str, end: str, visual: str, has_char_ref: bool,
-                    n_style_refs: int = 0, cast: list[tuple[str, str]] | None = None) -> str:
+                    n_style_refs: int = 0, cast: list[tuple[str, str]] | None = None,
+                    text_only: list[tuple[str, str]] | None = None) -> str:
     """Ảnh khung hình cuối cho nguồn ảnh nhận ảnh tham chiếu (Antigravity, Gemini, fal /edit, GPT Image): ảnh tham
     chiếu ĐẦU TIÊN là ảnh khung hình đầu của chính shot đó → giữ nguyên bối cảnh, góc máy, ánh sáng; chỉ đổi tư
-    thế. Sau đó là ảnh nhân vật (cast, theo thứ tự) hoặc ảnh nhân vật chính, rồi ảnh mẫu phong cách."""
+    thế. Sau đó là ảnh nhân vật (cast, theo thứ tự) hoặc ảnh nhân vật chính, rồi ảnh mẫu phong cách.
+    text_only: nhân vật trong shot không gửi ảnh (xem keyframe_prompt)."""
     keep = (" The FIRST reference image is the opening frame of this same shot: keep exactly the same setting, "
             "background, camera framing, lighting, characters and art style; change only poses, positions and "
             "expressions as described.")
@@ -563,7 +568,7 @@ def endframe_prompt(style_anchor: str, character: str, end: str, visual: str, ha
         keep += " The SECOND reference image shows the main character's exact look."
     if n_style_refs:
         keep += " The remaining reference images are style references only." + _style_ref_them(n_style_refs)
-    who = (f" Characters in this shot: {cast_text(cast)}." if cast else
+    who = (f" Characters in this shot: {cast_text([*cast, *(text_only or [])])}." if cast else
            f" Main character: {character}." if character.strip() else "")
     return (f"{style_anchor}{who} Final frame of the shot: {end_visual(end, visual)}{keep} "
             "A single cinematic frame, full scene composition. No text, no letters, no captions, no speech bubbles.")

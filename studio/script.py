@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 from . import director
 from .base import ProviderError
@@ -121,6 +122,12 @@ Output ONLY valid JSON, no markdown, in exactly this shape:
                                     lang=LANG_ENGLISH_NAME.get(lang, lang), tier=tier or "strong", extra=extra,
                                     cast_ids=cast_ids, sound_ids=sound_ids)
             notes = [str(x).strip() for x in final.get("notes") or [] if str(x).strip()][:6]
+            for new, old in zip(final["scenes"], draft["scenes"]):  # đạo diễn bỏ sót "cast"/"sfx" → giữ của bản nháp
+                for nsh, osh in zip(new.get("shots") or [], old.get("shots") or []):
+                    if isinstance(nsh, dict):
+                        for key in ("cast", "sfx"):
+                            if key not in nsh and key in osh:
+                                nsh[key] = osh[key]
             data = {**data, **{k: v for k, v in final.items() if k in ("title", "character") and v},
                     "scenes": final["scenes"]}
         except Exception as e:  # đạo diễn lỗi (hết hạn mức, JSON hỏng...) → vẫn dùng bản nháp
@@ -138,23 +145,29 @@ Output ONLY valid JSON, no markdown, in exactly this shape:
 
 
 def _ids(raw, allowed: list[str]) -> list[str]:
+    """Id hợp lệ (có trong allowed), bỏ trùng; không phân biệt hoa/thường, bỏ khoảng trắng ("C1 " → "c1")."""
+    canon = {a.lower(): a for a in allowed}
     vals = raw if isinstance(raw, list) else str(raw or "").replace(";", ",").split(",")
-    return [x for x in dict.fromkeys(str(v).strip() for v in vals) if x in allowed]
+    return [x for x in dict.fromkeys(canon.get(str(v).strip().lower()) for v in vals) if x]
 
 
 def parse_sfx(raw, allowed: list[str], shot_len: float) -> list[dict]:
-    """[{"id", "at"}] hợp lệ: id có trong thư viện, at trong khoảng 0..độ dài shot."""
+    """[{"id", "at"}] hợp lệ: id có trong thư viện, at trong khoảng 0..độ dài shot. Nhận cả chuỗi "snd03@1.5"
+    (ô bảng kịch bản, có thể có khoảng trắng sau dấu phẩy)."""
+    canon = {a.lower(): a for a in allowed}
     out = []
     for x in raw if isinstance(raw, list) else []:
         if isinstance(x, dict):
-            sid, at = str(x.get("id") or "").strip(), x.get("at", 0)
+            sid, at = str(x.get("id") or ""), x.get("at", 0)
         else:
             sid, _, at = str(x).partition("@")
+        sid = canon.get(sid.strip().lower(), "")
         try:
-            at = max(0.0, min(float(at or 0), max(0.0, shot_len - 0.1)))
+            num = re.search(r"-?\d+(?:\.\d+)?", str(at if at is not None else 0))  # "1.5", 1.5, "1.5s"
+            at = max(0.0, min(float(num.group()) if num else 0.0, max(0.0, shot_len - 0.1)))
         except (TypeError, ValueError):
             at = 0.0
-        if sid in allowed:
+        if sid:
             out.append({"id": sid, "at": round(at, 2)})
     return out[:4]
 
@@ -172,8 +185,14 @@ def parse_shots(scene: dict, cast_ids: list[str] | None = None, sound_ids: list[
                 pr, end = str(x).strip(), ""
             if pr:
                 sh = {"prompt": pr, "end": end}
-                if cast_ids and isinstance(x, dict):
-                    sh["cast"] = _ids(x.get("cast"), cast_ids)
+                if cast_ids and isinstance(x, dict) and "cast" in x:
+                    raw_cast = (x["cast"] if isinstance(x["cast"], list)
+                                else str(x["cast"] or "").replace(";", ",").split(","))
+                    ids = _ids(raw_cast, cast_ids)
+                    # thiếu "cast" hoặc chỉ ghi tên/id lạ (vd "Fat Cat") → không đặt: app đoán nhân vật theo tên trong
+                    # prompt. Đặt [] thì shot mất hết ảnh nhân vật. Danh sách rỗng thật ([]) = shot không có ai.
+                    if ids or not any(str(v).strip() for v in raw_cast):
+                        sh["cast"] = ids
                 if sound_ids and isinstance(x, dict):
                     sh["sfx"] = parse_sfx(x.get("sfx"), sound_ids, shot_len)
                 shots.append(sh)

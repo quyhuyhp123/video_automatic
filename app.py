@@ -1601,19 +1601,37 @@ with tabs[2]:
                             return []
                         return [(CAST_BY_ID[x], CAST_BY_ID[x]["path"]) for x in shot_cast_ids(sh, CAST_IMG)][:MAX_CAST_REFS]
 
+                    def ref_room() -> int:
+                        """Số ảnh mẫu tối đa nguồn vẽ nhận mỗi lần (gửi thừa thì công cụ bỏ bớt hoặc báo lỗi)."""
+                        if worker_img:
+                            return ip.ref_cap(imodel) if worker_multi else 1
+                        if I["provider"] == "agy_img":
+                            return 3  # công cụ vẽ ảnh của Antigravity nhận tối đa 3 ảnh
+                        if I["provider"] == "gflow_img":
+                            return IMG["gflow_img"].REF_CAP.get(imodel or "nano2", 3)
+                        return 99
+
                     def frame_spec(i: int, j: int, kind: str) -> dict:
-                        """Prompt, ảnh tham chiếu và chữ ký của một ảnh khung hình (ảnh đầu / ảnh cuối của shot)."""
+                        """Prompt, ảnh tham chiếu và chữ ký của một ảnh khung hình (ảnh đầu / ảnh cuối của shot).
+                        Nguồn vẽ nhận ít ảnh mẫu: ưu tiên ảnh đầu của shot (khi vẽ ảnh cuối) → ảnh nhân vật → ảnh
+                        phong cách; nhân vật không còn chỗ gửi ảnh thì tả bằng chữ (prompt không nhắc ảnh không gửi)."""
                         sh = used_shots(proj.scenes[i])[j]
-                        cast = shot_cast(sh)
+                        end = kind == "end"
+                        start = shot_frame(i, j, "start") if end else None
+                        first = [start] if start else []  # ảnh cuối: ảnh đầu của shot là ảnh tham chiếu thứ nhất
+                        room = max(0, ref_room() - len(first))
+                        all_cast = shot_cast(sh)
+                        cast = all_cast[:room] if use_ref and not (worker_img and not worker_multi) else all_cast
+                        text_only = [(c["name"], c["look"]) for c, _ in all_cast[len(cast):]]
                         pairs = [(c["name"], c["look"]) for c, _ in cast]
                         cast_refs = [p for _, p in cast] if use_ref else []
+                        # ảnh phong cách: chỉ gửi phần chỗ còn lại sau ảnh đầu + ảnh nhân vật
+                        srefs_f = (srefs[:max(0, room - len(cast_refs))] if cast_mode else
+                                   srefs[:max(0, room - (1 if use_ref and char_path else 0))])
                         char_txt = (cast_text(pairs) if pairs else "") if cast_mode else D["character"]
                         tail = ("|ref:" + ref_sig + "|" + D["aspect"]
                                 + ("|cast:" + "".join(fhash(p) for p in cast_refs) if cast_mode else ""))
-                        end = kind == "end"
-                        start = shot_frame(i, j, "start") if end else None
                         visual = end_visual(sh.get("end", ""), sh["prompt"]) if end else sh["prompt"]
-                        first = [start] if start else []  # ảnh cuối: ảnh đầu của shot là ảnh tham chiếu thứ nhất
                         if worker_img and not worker_multi:  # model mở: cảnh + hành động lên đầu; FLUX: tả đủ nhân vật.
                             # Không nhận ảnh khung hình làm tham chiếu: ảnh cuối vẽ cùng seed với ảnh đầu
                             pr = open_model_prompt(D["style_anchor"], "" if cast_mode else D["character"],
@@ -1622,15 +1640,21 @@ with tabs[2]:
                             refs = (cast_refs[:1] + srefs) if cast_mode else base_refs  # SDXL chỉ dùng ảnh đầu tiên
                         elif cast_mode:  # (ảnh đầu của shot,) ảnh từng nhân vật, rồi ảnh phong cách
                             cast_arg = pairs if cast_refs else None
+                            to = text_only or None
+                            if not cast_refs:  # không gửi ảnh nhân vật nào: tả mọi nhân vật bằng chữ
+                                char_txt = cast_text(pairs + text_only) if pairs or text_only else char_txt
+                                to = None
                             pr = (endframe_prompt(D["style_anchor"], char_txt, sh.get("end", ""), sh["prompt"], False,
-                                                  len(srefs), cast=cast_arg) if end else
-                                  keyframe_prompt(D["style_anchor"], char_txt, visual, False, len(srefs), cast=cast_arg))
-                            refs = first + cast_refs + srefs
+                                                  len(srefs_f), cast=cast_arg, text_only=to) if end else
+                                  keyframe_prompt(D["style_anchor"], char_txt, visual, False, len(srefs_f), cast=cast_arg,
+                                                  text_only=to))
+                            refs = first + cast_refs + srefs_f
                         else:
+                            char_ok = use_ref and room > 0
                             pr = (endframe_prompt(D["style_anchor"], D["character"], sh.get("end", ""), sh["prompt"],
-                                                  use_ref, len(srefs)) if end else
-                                  keyframe_prompt(D["style_anchor"], D["character"], visual, use_ref, len(srefs)))
-                            refs = first + base_refs
+                                                  char_ok, len(srefs_f)) if end else
+                                  keyframe_prompt(D["style_anchor"], D["character"], visual, char_ok, len(srefs_f)))
+                            refs = first + ([char_path] if char_ok and char_path else []) + srefs_f
                         spec = {"prompt": pr, "visual": visual, "refs": refs, "sig": pr + tail, "cast": cast}
                         if end:
                             spec.update(start=start, sig=spec["sig"] + f"|start:{fhash(start)}")

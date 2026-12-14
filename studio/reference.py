@@ -817,6 +817,7 @@ def refresh(llm: LLMProvider, ref: dict, parts: set[str], log: Log = lambda _: N
         cast = _parse_cast(data.get("cast"), frames)
         if not cast:
             raise ProviderError("AI không tìm ra nhân vật nào: " + json.dumps(data, ensure_ascii=False)[:200])
+        _keep_ids(cast, a.get("cast") or [])
         shutil.rmtree(folder / "characters", ignore_errors=True)
         locate_cast(llm, cast, folder, log)
         a["cast"] = cast
@@ -827,6 +828,21 @@ def refresh(llm: LLMProvider, ref: dict, parts: set[str], log: Log = lambda _: N
         a["sound_notes"] = str(data.get("sound_notes") or a.get("sound_notes") or "").strip()
     save(ref)
     return ref
+
+
+def _keep_ids(cast: list[dict], old: list[dict]) -> None:
+    """Tìm lại nhân vật: nhân vật trùng tên với dàn cũ giữ id cũ (kịch bản đã viết ghi "cast": ["c2"] và thư viện âm
+    thanh ghi "character": "c2" vẫn trỏ đúng người); nhân vật mới nhận id chưa ai dùng."""
+    by_name = {str(c.get("name", "")).strip().lower(): c["id"] for c in old}
+    taken = {c["id"] for c in old}
+    for c in cast:
+        cid = by_name.pop(c["name"].strip().lower(), None)
+        c["id"] = cid or ""
+    n = max([int(i[1:]) for i in taken if i[1:].isdigit()] or [0])
+    for c in cast:
+        if not c["id"]:
+            n += 1
+            c["id"] = f"c{n}"
 
 
 def can_listen(llm: LLMProvider, ref: dict | None) -> bool:

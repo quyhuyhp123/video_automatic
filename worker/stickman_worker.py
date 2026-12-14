@@ -9,14 +9,15 @@ và chỉ đưa lên GPU phần đang chạy. Wan 2.1 14B cần ≥ 38 GB.
 Như Google Flow: "Frames to video" (ảnh đầu + ảnh cuối: wan2.2-i2v-a14b-*-fast, ltx-video-0.9.5-i2v,
 wan2.1-flf2v-14b-720p) và "Extend" (nối dài từ 17 khung hình cuối của đoạn trước: ltx-video-0.9.5-i2v).
 
-Giữ GPU mát và không chạy hết công suất: --max-load 85 (sau mỗi lượt chạy transformer/VAE thì nghỉ sao cho thời gian
-GPU bận trung bình ≤ 85 %), --max-temp 83 (GPU nóng hơn 83 °C thì tạm dừng giữa các bước cho nguội), --vram-fraction.
+Giữ GPU mát và không chạy hết công suất: --min-load 70 --max-load 85 (sau mỗi khối transformer / lượt VAE nghỉ một quãng
+ngắn, tự chỉnh theo % tải đo thật để tải trung bình ≈ 80 %, xem class Throttle), --max-temp 83 (GPU nóng hơn 83 °C thì
+tạm dừng cho nguội), --vram-fraction.
 
 Chạy trên Colab (xem stickman_colab.ipynb) hoặc máy có card NVIDIA (Windows: setup_local_gpu.bat rồi run_local_gpu.bat):
     pip install -U torch --index-url https://download.pytorch.org/whl/cu130   # RTX 50xx cần bản CUDA ≥ 12.8
     pip install -U diffusers transformers accelerate bitsandbytes gguf peft sentencepiece protobuf ftfy
     pip install -U imageio imageio-ffmpeg pillow psutil nvidia-ml-py
-    python stickman_worker.py --port 8000 --token <mật-khẩu-tự-đặt> --max-load 85 --max-temp 83
+    python stickman_worker.py --port 8000 --token <mật-khẩu-tự-đặt> --min-load 70 --max-load 85 --max-temp 83
 Thử giao thức không cần GPU:
     python stickman_worker.py --dry-run
 
@@ -39,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import gc
 import io
 import json
@@ -193,30 +195,48 @@ def ram_gb() -> float:
 
 # ---------------------------------------------------------------- giới hạn tải / nhiệt độ GPU
 class Throttle:
-    """Giữ GPU ở mức tải người dùng chọn (vd 70–85 %) thay vì chạy 100 % liên tục.
+    """Giữ tải GPU trong khoảng min_load–max_load % (mặc định 70–85 %) và dưới max_temp °C, thay vì 100 % liên tục.
 
-    Tải: đo thời gian GPU bận của mỗi lượt chạy transformer/UNet/VAE decoder (hook forward của PyTorch, đợi GPU làm
-    xong bằng cuda.synchronize) rồi nghỉ busy × (100/max_load − 1) → tỉ lệ bận trung bình ≤ max_load %. Dùng hook thay
-    cho callback_on_step_end vì chạy được với mọi pipeline (HunyuanVideo 1.5 không có callback), tính cả CFG (2 lượt
-    mỗi bước) và lúc giải mã VAE.
-    Nhiệt độ: trước mỗi lượt, GPU > max_temp °C thì dừng chờ tới khi ≤ max_temp − 3 (tối đa 10 phút mỗi lần). Đọc
-    nhiệt độ bằng pynvml (gói nvidia-ml-py), không có thì nvidia-smi, không có nữa thì bỏ qua."""
+    Nghỉ NGẮN và DÀY: đo thời gian bận của từng khối transformer (Wan 14B có 40 khối, mỗi khối vài trăm ms trên card
+    12 GB) rồi nghỉ ngay một quãng tỉ lệ thuận. Nếu chỉ nghỉ sau cả lượt transformer (20–60 giây với Wan 14B) thì đồng hồ
+    tải GPU (Task Manager, Afterburner) thấy 100 % suốt nhiều giây rồi tụt về 0 %, card vẫn nóng như chạy hết sức.
+      thời gian nghỉ = thời gian bận × hệ số. Nhắm tải ≈ giữa khoảng, hơi lệch lên (70–85 → 80 %): hệ số ban đầu
+      = 100/80 − 1 = 0,25 (nghỉ 0,25 s sau mỗi 1 s bận).
+    Vòng điều chỉnh: một luồng riêng đọc % tải GPU thật (NVML) 4 lần/giây, lấy trung bình trượt ~3 giây; mỗi 2 giây
+    chỉnh hệ số theo độ lệch so với mức nhắm (tải cao → nghỉ nhiều hơn, thấp → nghỉ ít hơn). Nhờ vậy vẫn giữ đúng khoảng khi phần
+    "bận" có cả thời gian chép dữ liệu RAM ↔ VRAM (card 12 GB phải đưa từng khối lên GPU) mà GPU không thật sự tính.
+    Không đọc được cảm biến: giữ hệ số ban đầu (tải trung bình ≈ max_load).
+    Nhiệt độ: trước mỗi khối, GPU > max_temp °C thì dừng tới khi ≤ max_temp − 3 (tối đa 10 phút mỗi lần). Đọc bằng
+    pynvml (gói nvidia-ml-py), không có thì nvidia-smi, không có nữa thì bỏ qua.
+    Dùng hook forward của PyTorch nên chạy với mọi pipeline (HunyuanVideo 1.5 không có callback), tính cả CFG (2 lượt
+    mỗi bước) và lúc giải mã VAE (VAE gọi decoder theo từng khung / từng mảnh)."""
 
     DENOISERS = ("transformer", "transformer_2", "unet")
+    MIN_BLOCKS = 4          # ModuleList từ chừng này phần tử trở lên = chuỗi khối transformer → nghỉ xen sau mỗi khối
+    MIN_SLEEP = 0.005       # gom các quãng nghỉ quá ngắn lại (đồng hồ ngủ của Windows không chính xác dưới vài ms)
+    MAX_FACTOR = 3.0        # nghỉ tối đa gấp 3 thời gian bận (tải ≈ 25 %)
 
-    def __init__(self, max_load: float = 85, max_temp: float = 83, sensors: bool = True):
+    def __init__(self, max_load: float = 85, max_temp: float = 83, sensors: bool = True, min_load: float = 70):
         self.max_load = max(10.0, min(100.0, float(max_load or 100)))
+        self.min_load = max(0.0, min(self.max_load - 5.0, float(min_load or 0))) if self.max_load < 100 else 0.0
         self.max_temp = float(max_temp or 0)
         self.sensors = sensors
         self.vram_fraction: float | None = None
+        # mức tải nhắm tới: cách mép trên 5 % (đồng hồ tải dao động ± vài % quanh mức trung bình)
+        self.setpoint = max(self.min_load, self.max_load - 5.0) if self.max_load < 100 else 100.0
+        self.base = 100.0 / self.setpoint - 1.0  # hệ số nghỉ ban đầu (vòng điều chỉnh sửa dần)
+        self.factor = self.base
         self.paused = 0.0  # tổng số giây đã nghỉ (giới hạn tải + chờ nguội)
         self.cooling = False
+        self.util_avg: float | None = None  # % tải GPU trung bình trượt ~3 giây (đo thật)
         self.report = None  # hàm(n): báo tiến độ theo số lượt transformer (pipeline không có callback)
         self._calls = 0
+        self._owed = 0.0  # quãng nghỉ còn nợ (gom các quãng < MIN_SLEEP)
         self._t0: dict[int, float] = {}
         self._nvml = None
         self._src = None  # "nvml" | "nvidia-smi" | "" (không đọc được)
         self._cache: tuple[float, int | None, int | None] = (0.0, None, None)
+        self._stop: threading.Event | None = None
 
     # ---- cảm biến
     def _read(self) -> tuple[int | None, int | None]:
@@ -239,7 +259,8 @@ class Throttle:
         try:
             import subprocess
             r = subprocess.run(["nvidia-smi", "--query-gpu=temperature.gpu,utilization.gpu",
-                                "--format=csv,noheader,nounits", "-i", "0"], capture_output=True, text=True, timeout=5)
+                                "--format=csv,noheader,nounits", "-i", "0"], capture_output=True, text=True, timeout=5,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             temp, util = (int(float(x)) for x in r.stdout.strip().splitlines()[0].split(","))
             self._src = "nvidia-smi"
             return temp, util
@@ -256,9 +277,38 @@ class Throttle:
 
     def info(self) -> dict:
         temp, util = self.sample()
-        return {"max_load": self.max_load, "max_temp": self.max_temp or None, "vram_fraction": self.vram_fraction,
-                "temp_c": temp, "gpu_util": util, "sensor": self._src or None, "cooling": self.cooling,
+        return {"max_load": self.max_load, "min_load": self.min_load or None, "target_load": self.setpoint,
+                "max_temp": self.max_temp or None,
+                "vram_fraction": self.vram_fraction, "temp_c": temp, "gpu_util": util,
+                "gpu_util_avg": None if self.util_avg is None else round(self.util_avg),
+                "pause_factor": round(self.factor, 3), "sensor": self._src or None, "cooling": self.cooling,
                 "paused_s": round(self.paused)}
+
+    # ---- vòng điều chỉnh theo tải đo thật
+    def _adjust(self, util: float):
+        """Một lần chỉnh hệ số nghỉ theo độ lệch của tải trung bình so với mức nhắm (gọi mỗi ~2 giây). Lệch 5 % →
+        hệ số đổi ~0,05 × (1 + hệ số): đủ nhanh để bám theo khi đổi model / giải mã VAE, không giật."""
+        err = util - self.setpoint
+        step = max(-0.08, min(0.08, 0.01 * err * (1.0 + self.factor)))  # chỉnh từng chút: không vọt lên / tụt xuống
+        self.factor = max(0.0, min(self.MAX_FACTOR, self.factor + step))
+
+    def _sampler(self, stop: threading.Event):
+        period = 0.25 if self._src != "nvidia-smi" else 1.0  # nvidia-smi là tiến trình riêng: đọc thưa hơn
+        alpha = period / 3.0
+        start = last_adjust = time.time()
+        self.util_avg = None
+        while not stop.wait(period):
+            _, util = self.sample(max_age=0)
+            if util is None:
+                return  # không có cảm biến: giữ hệ số ban đầu
+            if self.cooling:
+                continue  # đang chờ nguội (GPU ~0 %): không tính, kẻo hệ số tụt rồi vọt lên 100 % khi chạy lại
+            if time.time() - start < 3.0:
+                continue  # 3 giây đầu: model còn nạp / mã hoá prompt, tải chưa phản ánh lúc chạy đều
+            self.util_avg = util if self.util_avg is None else self.util_avg + alpha * (util - self.util_avg)
+            if time.time() - last_adjust >= 2.0 and time.time() - start >= 5.0:
+                last_adjust = time.time()
+                self._adjust(self.util_avg)
 
     # ---- giới hạn
     def wait_cool(self):
@@ -278,43 +328,69 @@ class Throttle:
             self.paused += time.time() - start
 
     def after(self, busy: float):
-        """Vừa chạy GPU liên tục `busy` giây → nghỉ cho tỉ lệ bận trung bình ≤ max_load %."""
+        """Vừa chạy GPU liên tục `busy` giây → nghỉ busy × hệ số (gom quãng quá ngắn, tối đa 60 giây mỗi lần)."""
         if self.max_load >= 100 or busy <= 0:
             return
-        pause = min(busy * (100.0 / self.max_load - 1.0), 60.0)
-        time.sleep(pause)
-        self.paused += pause
+        self._owed = min(self._owed + busy * self.factor, 60.0)
+        if self._owed < self.MIN_SLEEP:
+            return
+        t = time.perf_counter()
+        time.sleep(self._owed)
+        slept = time.perf_counter() - t
+        self._owed = max(0.0, self._owed - slept)
+        self.paused += slept
 
     # ---- gắn vào pipeline
     def attach(self, pipe):
         import torch
         sync = torch.cuda.synchronize if torch.cuda.is_available() else (lambda: None)
-        modules = [(n, getattr(pipe, n, None)) for n in self.DENOISERS]
-        vae = getattr(pipe, "vae", None)
-        modules.append(("vae.decoder", getattr(vae, "decoder", None)))
-        for name, m in modules:
-            if not isinstance(m, torch.nn.Module):
-                continue
-            denoiser = name in self.DENOISERS
 
-            def pre(mod, args, denoiser=denoiser):
+        def timed(m):
+            def pre(mod, args):
                 self.wait_cool()
                 sync()
                 self._t0[id(mod)] = time.perf_counter()
 
-            def post(mod, args, out, denoiser=denoiser):
+            def post(mod, args, out):
                 sync()
                 self.after(time.perf_counter() - self._t0.pop(id(mod), time.perf_counter()))
-                if denoiser:
-                    self._calls += 1
-                    if self.report:
-                        self.report(self._calls)
-
             m.register_forward_pre_hook(pre)
             m.register_forward_hook(post)
 
-    def start_job(self, report=None):
-        self._calls, self.report = 0, report
+        def counted(m):
+            def post(mod, args, out):
+                self._calls += 1
+                if self.report:
+                    self.report(self._calls)
+            m.register_forward_hook(post)
+
+        for name in self.DENOISERS:
+            m = getattr(pipe, name, None)
+            if not isinstance(m, torch.nn.Module):
+                continue
+            blocks = [b for c in m.children() if isinstance(c, torch.nn.ModuleList) and len(c) >= self.MIN_BLOCKS
+                      for b in c]
+            for b in blocks:  # nghỉ xen sau từng khối → tải đều
+                timed(b)
+            if not blocks:  # model không chia khối (UNet SDXL: vài khối lớn, mỗi lượt < 0,5 s) → nghỉ sau cả lượt
+                timed(m)
+            counted(m)
+        decoder = getattr(getattr(pipe, "vae", None), "decoder", None)
+        if isinstance(decoder, torch.nn.Module):
+            timed(decoder)
+
+    @contextlib.contextmanager
+    def job(self, report=None):
+        """Trong lúc chạy một việc: đếm lượt transformer để báo tiến độ, bật luồng đo tải để tự chỉnh hệ số nghỉ."""
+        self._calls, self.report, self._owed = 0, report, 0.0
+        stop = threading.Event()
+        if self.sensors and self.max_load < 100 and self.sample(max_age=0)[1] is not None:
+            threading.Thread(target=self._sampler, args=(stop,), daemon=True).start()
+        try:
+            yield
+        finally:
+            stop.set()
+            self.report = None
 
 
 # ---------------------------------------------------------------- mô hình
@@ -753,11 +829,8 @@ class Engine:
         kwargs = dict(kwargs, callback_on_step_end=_step_cb(progress, steps))
         call = _call_kwargs(self.pipe, kwargs)
         no_cb = "callback_on_step_end" not in call
-        self.throttle.start_job((lambda n: progress(f"lượt transformer {n} (≈ {steps} bước)")) if no_cb else None)
-        try:
+        with self.throttle.job((lambda n: progress(f"lượt transformer {n} (≈ {steps} bước)")) if no_cb else None):
             return self.pipe(**call)
-        finally:
-            self.throttle.start_job(None)
 
     @staticmethod
     def _ltx_conditions(job, w, h, frames):
@@ -854,7 +927,7 @@ class Engine:
                 Image.new("RGB", (224, 224), "white")
         if job.get("seed") is not None:
             kwargs["generator"] = self._generator(job["seed"])
-        with torch.no_grad():
+        with torch.no_grad(), self.throttle.job():
             return self.pipe(**kwargs, callback_on_step_end=_step_cb(progress, steps)).images[0]
 
     def _sdxl_embeds(self, prompt: str, negative: str):
@@ -1262,7 +1335,9 @@ def main():
     ap.add_argument("--lowmem", choices=["auto", "on", "off"], default="auto",
                     help="auto: bật khi RAM < 24 GB (Colab miễn phí). on: text encoder video 4-bit trên GPU")
     ap.add_argument("--max-load", type=float, default=85,
-                    help="tải GPU trung bình tối đa, %% (nghỉ xen giữa các lượt chạy); 100 = tắt. Mặc định 85")
+                    help="tải GPU tối đa, %% (nghỉ ngắn sau từng khối transformer); 100 = tắt. Mặc định 85")
+    ap.add_argument("--min-load", type=float, default=70,
+                    help="tải GPU tối thiểu muốn giữ, %%: tải đo thật thấp hơn thì nghỉ ít lại. Mặc định 70")
     ap.add_argument("--max-temp", type=float, default=83,
                     help="GPU nóng hơn mức này (°C) thì tạm dừng giữa các bước cho nguội. 0 = tắt. Mặc định 83")
     ap.add_argument("--vram-fraction", type=float, default=0.0,
@@ -1275,7 +1350,7 @@ def main():
     token = a.token or ("" if a.dry_run else secrets.token_urlsafe(12))
     workdir = Path(a.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    throttle = Throttle(a.max_load, a.max_temp, sensors=not a.dry_run)
+    throttle = Throttle(a.max_load, a.max_temp, sensors=not a.dry_run, min_load=a.min_load)
     engine = Engine(a.dry_run, a.offload, a.lowmem, throttle=throttle, vram_fraction=a.vram_fraction,
                     gguf_quant=a.gguf_quant)
     threading.Thread(target=process_loop, args=(engine, workdir), daemon=True).start()
@@ -1285,7 +1360,7 @@ def main():
     usable = [k for k, v in MODELS.items() if engine.fits(v, vram, ram)]
     print(f"Stickman worker · GPU: {gpu} ({vram} GB){mode} · models: {', '.join(usable)}", flush=True)
     t = throttle.info()
-    print(f"Giới hạn GPU: tải ≤ {t['max_load']:g} % · nhiệt độ ≤ {a.max_temp:g} °C "
+    print(f"Giới hạn GPU: tải {t['min_load'] or 0:g}–{t['max_load']:g} % · nhiệt độ ≤ {a.max_temp:g} °C "
           f"(cảm biến: {t['sensor'] or 'không có'}, hiện {t['temp_c'] if t['temp_c'] is not None else '?'} °C)"
           + (f" · VRAM ≤ {a.vram_fraction:.0%}" if engine.vram_fraction else ""), flush=True)
     print(f"Đang nghe ở cổng {a.port}. Máy có GPU của bạn: dùng http://localhost:{a.port} · "

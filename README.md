@@ -300,16 +300,19 @@ dùng chung worker. Chọn model:
 | Ảnh giữ nhân vật theo ảnh mẫu | `flux2-klein-4b` | ~15–40 giây/ảnh |
 
 Thời gian là ước tính từ số liệu cộng đồng (RTX 3060/4070 chạy Wan 2.2 14B 4 bước ~6 phút/clip qua ComfyUI), chưa đo
-trên RTX 5070; worker còn nghỉ thêm ~18 % để giữ tải 85 %. Đổi model tốn thời gian nạp lại (30 giây – vài phút), nên
+trên RTX 5070; worker còn nghỉ thêm ~20–25 % để giữ tải quanh 80 %. Đổi model tốn thời gian nạp lại (30 giây – vài phút), nên
 tạo hết ảnh rồi mới tạo video. Nếu Windows báo thiếu RAM, tăng *virtual memory* (page file) lên ~32 GB hoặc đóng bớt
 chương trình.
 
-**Giữ GPU mát, không chạy 100 %:** mặc định worker giữ tải GPU trung bình ≤ 85 % (sau mỗi lượt chạy transformer/VAE nghỉ
-một chút) và tạm dừng giữa các bước khi GPU nóng hơn 83 °C. `GET /health` (mục `throttle`) cho xem nhiệt độ, % tải hiện
-tại và tổng thời gian đã nghỉ. Đổi bằng tham số khi chạy, vd:
+**Giữ GPU mát, không chạy 100 %:** mặc định worker giữ tải GPU trong khoảng 70–85 % (nhắm ~80 %) và tạm dừng khi GPU
+nóng hơn 83 °C. Cách làm: sau mỗi khối transformer (vài trăm ms) nghỉ một quãng ngắn tỉ lệ với thời gian vừa bận, nên đồng
+hồ tải (Task Manager, Afterburner) đứng đều thay vì nhảy 100 % ↔ 0 %; một luồng đọc % tải thật của GPU 4 lần/giây và cứ
+2 giây chỉnh lại độ dài quãng nghỉ cho tải trung bình về ~80 %. 3–5 giây đầu mỗi việc (nạp model, mã hoá prompt) chưa
+chỉnh. `GET /health` (mục `throttle`) cho xem nhiệt độ, % tải hiện tại và trung bình (`gpu_util_avg`), hệ số nghỉ
+(`pause_factor`) và tổng thời gian đã nghỉ. Đổi bằng tham số khi chạy, vd:
 
 ```powershell
-worker\run_local_gpu.bat --max-load 75 --max-temp 80     # mát hơn, chậm hơn
+worker\run_local_gpu.bat --min-load 65 --max-load 75 --max-temp 80   # mát hơn, chậm hơn
 worker\run_local_gpu.bat --vram-fraction 0.9             # chừa 10 % VRAM cho Windows, trình duyệt
 worker\run_local_gpu.bat --gguf-quant Q5_K_M             # mức GGUF của Wan 2.2 14B (mặc định theo RAM: 32 GB → Q4_K_M)
 worker\run_local_gpu.bat --max-load 100 --max-temp 0     # tắt giới hạn
@@ -321,7 +324,7 @@ Cài tay (Linux hoặc không dùng script):
 cd worker
 pip install -U torch torchvision --index-url https://download.pytorch.org/whl/cu130   # RTX 50xx: cu128 trở lên
 pip install -U diffusers transformers accelerate bitsandbytes gguf peft sentencepiece protobuf ftfy imageio imageio-ffmpeg pillow psutil nvidia-ml-py
-python stickman_worker.py --port 8000 --token <mật-khẩu-tự-đặt> --max-load 85 --max-temp 83
+python stickman_worker.py --port 8000 --token <mật-khẩu-tự-đặt> --min-load 70 --max-load 85 --max-temp 83
 ```
 
 Worker tự liệt kê model vừa GPU/RAM của máy. Card 24 GB trở lên thì thêm `--offload none` (nhanh hơn với LTX/Wan 1.3B).

@@ -15,7 +15,7 @@ CHECK_PROMPT = """You are a strict quality checker for AI-generated keyframes of
 {images}
 
 SCENE DESCRIPTION: {visual}
-MAIN CHARACTER: {character}{others}
+{char_label}: {character}{others}
 VISUAL STYLE: {style}
 
 Check in this order of importance:
@@ -53,7 +53,9 @@ def check_image(llm: LLMProvider, image: Path, visual: str, character: str, styl
               if refs else ONE_IMAGE)
     prompt = CHECK_PROMPT.format(visual=visual.strip(), character=character.strip(), style=style.strip(),
                                  others=f"\nOTHER RECURRING CHARACTERS: {others.strip()}" if others.strip() else "",
-                                 images=images, ref_rule=" AND LOOKS LIKE ITS REFERENCE PICTURE" if refs else "")
+                                 images=images, ref_rule=" AND LOOKS LIKE ITS REFERENCE PICTURE" if refs else "",
+                                 # nhân vật lấy từ tài liệu: character = mọi nhân vật của shot, không chỉ nhân vật chính
+                                 char_label="CHARACTERS IN THIS SHOT" if refs else "MAIN CHARACTER")
     return _result(complete_json(llm, prompt, images=[image, *(p for _, p in refs)]))
 
 
