@@ -70,8 +70,23 @@ if vram_gb >= 20 and free_gb < 100:
     print("⚠️ GPU đủ cho Wan 2.2 5B nhưng ổ đĩa có thể không đủ (Wan ~34 GB + FLUX/LTX/SDXL ~60 GB).")
 '''),
     md("### ② Cài thư viện (khoảng 1 phút)"),
-    code("!pip -q install -U diffusers transformers accelerate bitsandbytes gguf peft sentencepiece protobuf ftfy imageio "
-         "imageio-ffmpeg nvidia-ml-py"),
+    code(r'''
+# Cài vào ĐÚNG bản Python đang chạy notebook (sys.executable): Colab có thể có nhiều bản Python, "!pip" có khi cài
+# sang bản khác → worker báo thiếu bitsandbytes.
+import subprocess, sys
+PKGS = ["diffusers", "transformers", "accelerate", "bitsandbytes>=0.46.1", "gguf", "peft", "sentencepiece", "protobuf",
+        "ftfy", "imageio", "imageio-ffmpeg", "nvidia-ml-py"]
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", *PKGS], check=True)
+# Kiểm tra trong một tiến trình mới (như worker): import được bitsandbytes + thấy GPU
+r = subprocess.run([sys.executable, "-c", "import torch, bitsandbytes, diffusers, transformers; "
+                    "print('Python', __import__('sys').version.split()[0], '· torch', torch.__version__, "
+                    "'· CUDA', torch.cuda.is_available(), '· bitsandbytes', bitsandbytes.__version__, "
+                    "'· diffusers', diffusers.__version__)"], capture_output=True, text=True)
+print(r.stdout.strip() or r.stderr[-2000:])
+if r.returncode != 0:
+    raise SystemExit("❌ Thư viện chưa cài được (xem lỗi ở trên). Menu Runtime → Restart session rồi Run all lại.")
+print("✅ Đã cài xong")
+'''),
     md("### Mã của worker (không cần sửa)"),
     code("%%writefile stickman_worker.py\n" + worker_src),
     md("### ③ Khởi động worker + đường hầm → lấy URL và TOKEN"),
@@ -82,9 +97,10 @@ subprocess.run("pkill -f stickman_worker.py; pkill -f 'cloudflared tunnel'", she
 time.sleep(1)
 TOKEN = secrets.token_urlsafe(16)
 # Colab: GPU thuê theo giờ → chạy hết công suất (--max-load 100), không chờ nguội (--max-temp 0)
+# start_new_session: bấm ■ dừng một ô (Colab gửi Ctrl+C) không làm tắt worker / tải trước / đường hầm
 worker = subprocess.Popen([sys.executable, "stickman_worker.py", "--port", "8000", "--token", TOKEN,
                            "--max-load", "100", "--max-temp", "0"],
-                          stdout=open("worker.log", "w"), stderr=subprocess.STDOUT)
+                          stdout=open("worker.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
 
 # Tải trước trong nền để việc đầu tiên nhanh hơn: T5 dùng chung + FLUX (ảnh) → LTX (video) → SDXL (ảnh, dự phòng).
 # Repo FLUX bỏ text_encoder_2 (6 GB): worker dùng T5 của repo LTX (cùng model).
@@ -112,14 +128,19 @@ get("h94/IP-Adapter", allow_patterns=["sdxl_models/ip-adapter_sdxl_vit-h.safeten
 get("stabilityai/stable-diffusion-xl-base-1.0", allow_patterns=["*.json", "*.txt", "*.fp16.safetensors"])
 print("PREFETCH_SDXL_DONE")
 """
-if not os.path.exists("prefetch.log") or "PREFETCH_SDXL_DONE" not in open("prefetch.log", encoding="utf-8", errors="replace").read():
-    subprocess.Popen([sys.executable, "-c", PREFETCH], stdout=open("prefetch.log", "w"), stderr=subprocess.STDOUT)
+prefetching = subprocess.run(["pgrep", "-f", "PREFETCH_SDXL_DONE"], capture_output=True).returncode == 0  # đang tải dở
+done = os.path.exists("prefetch.log") and "PREFETCH_SDXL_DONE" in open("prefetch.log", encoding="utf-8",
+                                                                        errors="replace").read()
+if not done and not prefetching:
+    subprocess.Popen([sys.executable, "-c", PREFETCH], stdout=open("prefetch.log", "w"), stderr=subprocess.STDOUT,
+                     start_new_session=True)
 
 if not os.path.exists("cloudflared"):
     urllib.request.urlretrieve(
         "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64", "cloudflared")
     os.chmod("cloudflared", 0o755)
 tunnel = subprocess.Popen(["./cloudflared", "tunnel", "--url", "http://localhost:8000", "--no-autoupdate"],
+                          start_new_session=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 URL = None
 deadline = time.time() + 120
@@ -174,7 +195,11 @@ try:
             print(f"Model đang nạp: {h['loaded'] or '(chưa)'}  ·  Việc đang chạy: {h['progress'] or 'không'}  ·  "
                   f"Đang chờ: {h['queue']}")
         except Exception as e:
-            print("⚠️ Worker không phản hồi:", e)
+            if worker.poll() is not None:
+                print(f"❌ Worker đã tắt (mã {worker.returncode}). Xem lỗi trong log bên dưới, rồi chạy lại ô ③ "
+                      "(URL và TOKEN sẽ đổi → dán lại vào app).")
+            else:
+                print("⚠️ Worker chưa phản hồi (đang khởi động hoặc bận nạp model):", e)
         log = open("prefetch.log", encoding="utf-8", errors="replace").read() if os.path.exists("prefetch.log") else ""
         err = ("lỗi ❌ " + log[-300:]) if "Error" in log else "đang tải…"
         wan_done = "PREFETCH_WAN_DONE" in log or "PREFETCH_WAN_SKIP" in log
