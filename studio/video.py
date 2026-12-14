@@ -19,7 +19,7 @@ from typing import Callable
 
 import requests
 
-from . import falapi, gflow, media, muapi, worker_client
+from . import falapi, gflow, media, worker_client
 from .base import TIMEOUT, Provider, ProviderError, Setting, auth_check, http_error
 from .project import active_shots
 
@@ -29,7 +29,7 @@ MAX_WAIT = 30 * 60
 Log = Callable[[str], None]
 # tên tham số ảnh đầu vào hay gặp ở các model image-to-video
 IMAGE_KEYS = ["image_url", "start_image_url", "first_frame_url", "first_frame_image", "start_image", "input_image",
-              "image", "image_urls", "reference_image_urls", "images_list"]
+              "image", "image_urls", "reference_image_urls"]
 # tên tham số ảnh khung hình CUỐI (Frames to video: Kling tail_image_url, các model first-last-frame...)
 END_IMAGE_KEYS = ["end_image_url", "tail_image_url", "last_frame_url", "last_image_url", "end_frame_url",
                   "end_image", "last_image", "tail_image", "last_frame_image"]
@@ -103,7 +103,7 @@ def end_image_key(props: dict) -> str | None:
 
 
 def image_value(props: dict, key: str, value: str):
-    """Tham số ảnh dạng danh sách (image_urls, images_list...) thì gói ảnh vào list."""
+    """Tham số ảnh dạng danh sách (image_urls...) thì gói ảnh vào list."""
     return [value] if key.endswith(("urls", "list")) or (props.get(key) or {}).get("type") == "array" else value
 
 
@@ -321,7 +321,7 @@ def audio_capable(vp: "VideoProvider", model: str, props: dict | None = None) ->
         return not model.startswith("veo-2")
     if vp.pid in ("sora", "omni", "gflow"):
         return True
-    if vp.pid in ("fal", "replicate", "muapi"):
+    if vp.pid in ("fal", "replicate"):
         try:
             props = vp.schema(model) if props is None else props
             return any(k.lower() in AUDIO_KEYS for k in props) or "veo3" in model.replace("-", "")
@@ -755,61 +755,6 @@ class OmniProvider(VideoProvider):
         return media.download(uri, out, headers=self._h())
 
 
-# ---------------------------------------------------------------- MuAPI (cổng API của Open Generative AI)
-MUAPI_VIDEO = ("Text to Video", "Image to Video")
-MUAPI_I2V_HINTS = ("image-to-video", "i2v", "start-end", "first-last", "keyframe", "transition")
-
-
-class MuapiProvider(VideoProvider):
-    """MuAPI: một key, hàng trăm model video (Kling, Seedance, Veo 3.1, Wan, Hailuo, Vidu...), trả tiền theo lượt.
-    Tham số dựng từ schema công khai của từng model; giá tra đúng như lúc tính tiền (estimate-cost)."""
-
-    def test(self):
-        if not self.key:
-            return False, "Chưa nhập API key.", []
-        return muapi.list_models(self.key, list(MUAPI_VIDEO))
-
-    def schema(self, model):
-        return muapi.schema(model)
-
-    def takes_image(self, model: str) -> bool:
-        """Model thuộc nhóm image-to-video (nhận ảnh khung hình đầu)."""
-        cat = muapi.info(model).get("category")  # không tải được danh mục: đoán theo tên
-        return cat == "Image to Video" if cat else any(h in model for h in MUAPI_I2V_HINTS)
-
-    def price_hint(self, model):
-        cost = muapi.info(model).get("cost")
-        return f"giá gốc ${float(cost):.2f}/lượt, đổi theo độ dài và độ phân giải" if cost is not None else ""
-
-    def price_per_second(self, model, params):
-        try:
-            props = self.schema(model)
-        except Exception:
-            return None
-        body = {k: v["default"] for k, v in props.items() if "default" in v}
-        body.update({"prompt": "x", **_clean(params)})
-        cost, secs = muapi.estimate(model, body), clip_seconds(params, 0)
-        return round(cost / secs, 4) if cost is not None and secs else None
-
-    def generate(self, model, prompt, params, out, log, image=None, end_image=None, cond_video=None):
-        props = self.schema(model)
-        body = {**_clean(params), "prompt": prompt}
-        if image:
-            k = image_key(props)
-            if not k:
-                raise ProviderError("Model này không nhận ảnh đầu vào. Chọn model nhóm image-to-video.")
-            log("Tải ảnh khung hình lên MuAPI...")
-            body[k] = image_value(props, k, muapi.upload(self.key, image))
-            k2 = end_image_key(props) if end_image else None
-            if k2:
-                body[k2] = muapi.upload(self.key, end_image)
-        res = muapi.run(self.key, model, body, log)
-        url = muapi.output_url(res) or find_video_url(res)
-        if not url:
-            raise ProviderError(f"Không tìm thấy video trong kết quả MuAPI: {str(res)[:300]}")
-        return media.download(url, out)
-
-
 # ---------------------------------------------------------------- Google Flow qua gflow-cli (theo gói Google AI)
 class GflowProvider(VideoProvider):
     """Google Flow (Veo 3.1 Lite, Omni 1.2 Flash) qua gflow-cli, tính bằng credit Flow của gói Google AI. Nhận ảnh
@@ -1028,11 +973,6 @@ VIDEO_PROVIDERS: list[VideoProvider] = [
                             Setting("max_credits", "Giới hạn credit mỗi clip (để trống = không giới hạn)", "",
                                     "gflow từ chối trước khi gửi nếu Flow báo giá vượt mức này (không tốn credit)."),
                             MODEL]),
-    MuapiProvider("muapi", "MuAPI – Open Generative AI (Kling, Seedance, Veo 3.1, Wan, Hailuo, Vidu...)",
-                  "Cổng API mà Open Generative AI (github.com/anil-matcha/open-generative-ai) dùng: một key gọi hàng trăm "
-                  "model video, nhiều model nhận ảnh đầu + ảnh cuối. Trả tiền theo lượt từ ví MuAPI; app tự tra giá theo "
-                  "tham số trước khi chạy.",
-                  key_env="MUAPI_API_KEY", key_link="https://muapi.ai/access-keys", settings=[MODEL]),
     FalProvider("fal", "fal.ai (Kling, Veo, Seedance, Hailuo, Wan, LTX...)",
                 "Một key dùng được hàng chục model video, có cả image-to-video. Danh sách lấy trực tiếp từ fal.ai.",
                 key_env="FAL_KEY", key_link="https://fal.ai/dashboard/keys", settings=[MODEL]),

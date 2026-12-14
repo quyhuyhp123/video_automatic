@@ -60,15 +60,13 @@ MODEL_PREFS = {  # model mặc định gợi ý sau khi kết nối (nếu có t
     "colab_img": ["flux", "sdxl"], "local_img": ["flux", "sdxl"],
     "agy_img": ["neon-low", "flash", "-low"], "agy_cli": ["neon-high", "pro-high", "neon"],
     "gflow": ["omni-1.2-flash", "veo-lite"], "gflow_img": ["nano2"],
-    "muapi": ["seedance-v1.5-pro-i2v-fast", "seedance-v1.5-pro-t2v-fast", "seedance"],
-    "muapi_img": ["nano-banana-2-1-edit", "nano-banana-2-edit", "-edit"],
 }
 # tự chạy trên GPU của mình hoặc dùng gói đăng ký sẵn có (Antigravity, ChatGPT Plus): không tính phí theo ảnh
 CLI_IMG = ("agy_img", "codex_img")  # vẽ bằng CLI theo gói (Antigravity, Codex)
 PLAN_IMG = (*CLI_IMG, "gflow_img")  # vẽ theo gói đăng ký, nhận nhiều ảnh mẫu (thêm Google Flow qua gflow-cli)
 COST_FREE = FREE | {"colab", "local", "colab_img", "local_img", "gflow", *PLAN_IMG}  # gflow: credit Flow của gói
 # vẽ theo nhiều ảnh mẫu cùng lúc (thứ tự ưu tiên)
-MULTI_REF_IMG = (*PLAN_IMG, "gemini_img", "fal_img", "muapi_img", "openai_img")
+MULTI_REF_IMG = (*PLAN_IMG, "gemini_img", "fal_img", "openai_img")
 LINKED = {"colab": "colab_img", "colab_img": "colab", "local": "local_img", "local_img": "local"}  # chung 1 worker
 TWINS = {**LINKED, "gflow": "gflow_img", "gflow_img": "gflow"}  # kết nối một mục thì kiểm tra luôn mục còn lại
 I2V_HINTS = ("image-to-video", "i2v", "img2vid", "image2video", "reference-to-video", "flf2v")
@@ -1212,7 +1210,7 @@ with tabs[2]:
     else:
         V = D["video"]
         I = D.setdefault("image", {"provider": "", "price_per_image": 0.04, "use_ref": True})
-        I2V_CAPABLE = {"fal", "replicate", "veo", "omni", "sora", "colab", "local", "demo", "gflow", "muapi"}
+        I2V_CAPABLE = {"fal", "replicate", "veo", "omni", "sora", "colab", "local", "demo", "gflow"}
 
         # ---------- nguồn video
         vids = [p.pid for p in VIDEO_PROVIDERS if p.available]
@@ -1250,13 +1248,11 @@ with tabs[2]:
                 st.warning("Chưa kết nối. Vào tab ⚙️ Kết nối, nhập key/URL và bấm Kết nối.")
             else:
                 filt = None
-                if V["provider"] == "muapi":  # MuAPI ghi rõ nhóm của từng model
-                    filt = lambda m: vp.takes_image(m) == use_image  # noqa: E731
-                elif V["provider"] in ("fal", "replicate", "colab", "local"):
+                if V["provider"] in ("fal", "replicate", "colab", "local"):
                     filt = (lambda m: any(h in m for h in I2V_HINTS)) if use_image else \
                         (lambda m: not any(h in m for h in I2V_HINTS))
                 model = model_selector(vp, K(f"vmodel_{int(use_image)}"), filt)
-                if use_image and model and V["provider"] in ("fal", "replicate", "muapi"):
+                if use_image and model and V["provider"] in ("fal", "replicate"):
                     st.caption("Đang lọc các model image-to-video.")
         if model and model != V.get("model"):
             V["model"] = model
@@ -1274,7 +1270,7 @@ with tabs[2]:
                     V["params"] = {}
                 V["params_for"] = params_for
                 need_save_editor(K("vparams"))
-            # giá tham khảo theo model + tham số (Omni: bảng giá; MuAPI: báo giá đúng lúc tính tiền), tra 1 lần mỗi
+            # giá tham khảo theo model + tham số (Omni: bảng giá), tra 1 lần mỗi
             # lần đổi model/khung hình/độ dài; dự án cũ đã có giá người dùng nhập thì giữ nguyên
             price_for = f"{V['provider']}|{model}|{params_for}"
             if V.get("price_for") != price_for and V["provider"] not in COST_FREE:
@@ -1752,7 +1748,7 @@ with tabs[2]:
             if V["provider"] == "fal" and cols[1].button("Tra giá fal.ai", key=K("falprice")):
                 hint = vp.price_hint(model)
                 st.info(f"Giá fal.ai: {hint}" if hint else "Không tra được giá tự động, xem trang model trên fal.ai.")
-            elif V["provider"] in ("omni", "muapi", "gflow") and model:
+            elif V["provider"] in ("omni", "gflow") and model:
                 cols[1].caption("Giá: " + vp.price_hint(model))
             conc = cols[2].slider("Số cảnh chạy song song", 1, 4, 2, key=K("conc"))
             secs = sum(sum(scene_parts(i)) for i in todo)  # số giây model thật sự tạo (tính tiền)

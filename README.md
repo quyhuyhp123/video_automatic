@@ -93,7 +93,6 @@ App làm video giống cách làm trên Gemini: mỗi cảnh là **1 clip AI ng�
 | Google Veo (Gemini API) | Đẹp, Veo 3.1 Preview đã tắt trên Gemini API từ 22/10/2026 | Có (Veo 3) | Trả phí theo giây |
 | Google Flow qua gflow-cli (Veo 3.1 Lite, Omni 1.2 Flash) | Đẹp, đúng model của Flow | Có | Credit Flow của gói Google AI (không cần API key) |
 | fal.ai (Kling, Seedance, Hailuo, Veo…) | Đẹp | Tuỳ model | Trả phí theo giây |
-| MuAPI – Open Generative AI (Kling, Seedance, Veo 3.1, Wan, Vidu…) | Đẹp | Tuỳ model | Trả phí theo lượt, app tự tra giá |
 | Google Colab (LTX / Wan image-to-video) | Có, chất lượng thấp hơn (LTX 768×448, Wan 2.2 1280×704) | Không | Miễn phí (T4) hoặc gói trả phí (G4/A100), chậm |
 | Ảnh tĩnh + zoom/lia máy | Không | Không | Miễn phí |
 
@@ -104,7 +103,7 @@ App bắt chước cách Google Flow (công cụ làm phim dùng Veo / Gemini Om
 | Flow | Trong app |
 |---|---|
 | **Scenebuilder / Jump to**: một cảnh gồm nhiều shot ngắn, mỗi shot một góc máy | Tab 1️⃣ chọn **Độ dài mỗi shot** (mặc định 5s). Cảnh 8s → 2 shot × 4s. AI viết sẵn prompt từng shot (cột *Shot 1*, *Shot 2*… trong bảng, thêm cột bằng **➕ Thêm cột shot**). Mỗi shot bắt đầu từ **ảnh khung hình riêng** và ghép với shot trước bằng **cú cắt**, không nối từ khung hình cuối đã nhoè. |
-| **Frames to Video**: ảnh đầu + ảnh cuối | Tab 2️⃣ bật **🎯 Ảnh đầu + ảnh cuối cho mỗi shot**. App vẽ thêm ảnh kết thúc (theo cột *Shot · cuối*, gửi kèm ảnh đầu để giữ nhân vật và bối cảnh); model tạo chuyển động đi từ ảnh đầu tới ảnh cuối nên hành động đúng ý, ít trôi hình. Có ở `ltx-video-0.9.5-i2v`, `wan2.1-flf2v-14b-720p` (Colab), Gemini Omni Flash, Google Flow qua gflow-cli, model fal.ai có `end_image` / `tail_image` (vd Kling), model MuAPI có `last_image` / `end_image_url` (Seedance, Kling, Veo 3.1, Vidu, Wan…). Wan 2.2 5B chỉ nhận ảnh đầu. |
+| **Frames to Video**: ảnh đầu + ảnh cuối | Tab 2️⃣ bật **🎯 Ảnh đầu + ảnh cuối cho mỗi shot**. App vẽ thêm ảnh kết thúc (theo cột *Shot · cuối*, gửi kèm ảnh đầu để giữ nhân vật và bối cảnh); model tạo chuyển động đi từ ảnh đầu tới ảnh cuối nên hành động đúng ý, ít trôi hình. Có ở `ltx-video-0.9.5-i2v`, `wan2.1-flf2v-14b-720p` (Colab), Gemini Omni Flash, Google Flow qua gflow-cli, model fal.ai có `end_image` / `tail_image` (vd Kling). Wan 2.2 5B chỉ nhận ảnh đầu. |
 | **Extend**: nối dài clip | Shot dài hơn mức model tạo một lần: `ltx-video-0.9.5-i2v` nối từ 17 khung cuối của đoạn trước. |
 | Prompt có cấu trúc | AI viết prompt theo thứ tự Google khuyên: chủ thể + hành động, bối cảnh, góc máy, ống kính, không khí; đổi cỡ cảnh giữa các shot (toàn → trung → cận). |
 | 24 khung hình/giây | Video xuất ra 24 fps khi mọi clip AI ≤ 25 fps (Veo, Omni, Wan 2.2, LTX), không nhân bản khung hình lên 30 fps. |
@@ -119,7 +118,7 @@ Dự án cũ (chưa có shot) vẫn dùng được: mỗi cảnh là 1 shot, ả
 2. **Ảnh khung hình**: bấm **🎨 Tạo ảnh khung hình**. Mỗi shot được vẽ một ảnh, có gửi kèm ảnh nhân vật để AI vẽ cùng một nhân vật.
 3. **Tạo video**: mỗi clip bắt đầu từ ảnh khung hình của cảnh đó.
    - **Ảnh tĩnh + zoom/lia máy**: app chỉ zoom và lia máy, luân phiên 5 kiểu. Nhân vật không cử động.
-   - **fal.ai / MuAPI / Google Flow / Veo / Sora / Replicate / worker**: model image-to-video làm cho ảnh chuyển động thật. Khi tích ô này, danh sách model chỉ hiện model image-to-video.
+   - **fal.ai / Google Flow / Veo / Sora / Replicate / worker**: model image-to-video làm cho ảnh chuyển động thật. Khi tích ô này, danh sách model chỉ hiện model image-to-video.
 
 Sửa prompt hoặc đổi ảnh nhân vật thì cảnh đó tự được đánh dấu **⚠️ cần tạo lại**. Ảnh và clip cũ vẫn được giữ cho tới khi tạo xong cái mới.
 
@@ -180,7 +179,7 @@ Bảng **⚙️ Thiết đặt**:
 **Tạo ảnh**
 - **Antigravity CLI (Nano Banana, theo gói, không tốn tiền theo ảnh)**, **Codex CLI (ChatGPT Plus – GPT Image, theo gói)**: bấm Kết nối để vẽ thử 1 ảnh; chỉ báo kết nối được khi CLI vẽ ra ảnh thật.
 - **Google Flow qua gflow-cli (Nano Banana, theo gói Google AI)**: dùng chung cài đặt và đăng nhập với mục video Google Flow; tính vào hạn mức ảnh hằng ngày, nhận tới 10 ảnh tham chiếu (nano3: 14).
-- Demo (miễn phí), **Google Colab / card NVIDIA (FLUX.1-schnell hoặc SDXL, miễn phí)**, Gemini (Nano Banana, cần bật thanh toán), fal.ai (Flux, Nano Banana, Seedream, Qwen…), **MuAPI** (Nano Banana 2 edit nhận tới 14 ảnh tham chiếu, Flux, Seedream, GPT Image…; trả theo ảnh), OpenAI (GPT Image).
+- Demo (miễn phí), **Google Colab / card NVIDIA (FLUX.1-schnell hoặc SDXL, miễn phí)**, Gemini (Nano Banana, cần bật thanh toán), fal.ai (Flux, Nano Banana, Seedream, Qwen…), OpenAI (GPT Image).
 - **🔍 AI kiểm tra ảnh** (bật sẵn, dùng cho mọi nguồn ảnh): mô hình AI ở bước 1 (Claude/Codex/Gemini/Antigravity CLI hoặc API, phải xem được ảnh) chấm từng ảnh 0–10 so với mô tả cảnh (và so với **ảnh thật của từng nhân vật** khi dùng ảnh nhân vật từ tài liệu): đủ nhân vật, đúng dáng (béo/gầy), mặt, màu, trang phục, hành động, bối cảnh. Dưới 8 điểm thì vẽ lại với câu sửa lỗi đặt đầu prompt (tối đa 3 lần, chỉnh được), giữ ảnh điểm cao nhất. Điểm và lỗi hiện dưới từng ảnh. Mỗi lần chấm khoảng 10 giây.
 
 **Tạo video**
@@ -188,7 +187,6 @@ Bảng **⚙️ Thiết đặt**:
 - fal.ai: một key dùng được nhiều model như Kling, Veo 3.1, Seedance, Hailuo, Wan, LTX…; danh sách model lấy trực tiếp từ fal.ai.
 - **Google Gemini Omni Flash** (`gemini-omni-1.2-flash`, Gemini API, dùng chung `GEMINI_API_KEY`, cần bật thanh toán): clip 3–15 giây (ảnh đầu + ảnh cuối tối đa 10 giây), 24 fps, 360p–4K, luôn có tiếng. App dặn model không nói lời thoại (lời đọc do app lồng tiếng). Giá tham khảo mỗi giây: 360p $0.023, 720p $0.07, 1080p $0.104, 4K $0.209.
 - **Google Flow qua [gflow-cli](https://github.com/ffroliva/gflow-cli)** (Veo 3.1 Lite, Omni 1.2 Flash): xem mục *Google Flow qua gflow-cli* bên dưới.
-- **MuAPI – [Open Generative AI](https://github.com/anil-matcha/open-generative-ai)**: một key `MUAPI_API_KEY` (lấy ở muapi.ai/access-keys) gọi hàng trăm model video. Danh sách model, tham số (độ dài, độ phân giải, tiếng) đọc từ danh mục công khai của MuAPI; ảnh khung hình được tải lên kho của MuAPI rồi gửi đường dẫn. Khi chọn model, app tra giá đúng như lúc tính tiền và điền vào ô **Giá (USD / giây video)**. Trả tiền theo lượt từ ví MuAPI.
 - Google Veo (Gemini API, cần bật thanh toán và có quyền dùng Veo), OpenAI Sora, Replicate.
 - Google Colab hoặc máy có card NVIDIA, chạy model mở LTX-Video, Wan 2.2 và Wan 2.1 (xem phần bên dưới).
 - Demo: chỉ là ảnh giữ chỗ, không phải video AI.

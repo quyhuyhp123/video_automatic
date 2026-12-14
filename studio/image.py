@@ -14,7 +14,7 @@ import requests
 
 from dataclasses import dataclass
 
-from . import config, falapi, gflow, media, muapi, worker_client
+from . import config, falapi, gflow, media, worker_client
 from .base import TIMEOUT, Provider, ProviderError, Setting, auth_check, http_error
 from .llm import IMAGE_EXT, LLM_PROVIDERS, task_file
 
@@ -183,47 +183,6 @@ class OpenAIImage(ImageProvider):
         if item.get("b64_json"):
             return media.to_png(base64.b64decode(item["b64_json"]), out)
         return media.to_png(requests.get(item["url"], timeout=120).content, out)
-
-
-# ---------------------------------------------------------------- MuAPI (cổng API của Open Generative AI)
-MUAPI_IMAGE = ("Text to Image", "Image to Image")
-
-
-class MuapiImage(ImageProvider):
-    """MuAPI: Nano Banana 2 (edit nhận tới 14 ảnh tham chiếu), Flux, Seedream, GPT Image... trả tiền theo ảnh."""
-
-    def test(self):
-        if not self.key:
-            return False, "Chưa nhập API key.", []
-        return muapi.list_models(self.key, list(MUAPI_IMAGE))
-
-    def generate(self, model, prompt, aspect, refs, out, log):
-        props = muapi.schema(model)
-        body: dict = {"prompt": prompt}
-        ar = props.get("aspect_ratio") or {}
-        if ar and (not ar.get("enum") or aspect in ar["enum"]):
-            body["aspect_ratio"] = aspect
-        if "png" in ((props.get("output_format") or {}).get("enum") or []):
-            body["output_format"] = "png"
-        for k in ("num_images", "batch_size", "n"):
-            if k in props:
-                body[k] = 1
-        if refs:
-            if "images_list" in props or "image_urls" in props:
-                k = "images_list" if "images_list" in props else "image_urls"
-                cap = (props[k].get("maxItems") or 14)
-                log(f"Tải {min(len(refs), cap)} ảnh tham chiếu lên MuAPI...")
-                body[k] = [muapi.upload(self.key, Path(r)) for r in refs[:cap]]
-            elif "image_url" in props:
-                body["image_url"] = muapi.upload(self.key, Path(refs[0]))
-            else:
-                log("⚠️ Model này không nhận ảnh tham chiếu; nên chọn model có '-edit' / 'i2i' trong tên "
-                    "(vd nano-banana-2-edit).")
-        res = muapi.run(self.key, model, body, log)
-        url = muapi.output_url(res)
-        if not url:
-            raise ProviderError(f"Không tìm thấy ảnh trong kết quả MuAPI: {str(res)[:300]}")
-        return media.to_png(requests.get(url, timeout=120).content, out)
 
 
 # ---------------------------------------------------------------- Google Flow qua gflow-cli (Nano Banana, theo gói)
@@ -467,10 +426,6 @@ IMAGE_PROVIDERS: list[ImageProvider] = [
                "Vẽ Nano Banana trên Google Flow bằng tài khoản Google đã đăng nhập gflow (dùng chung với mục video "
                "Google Flow): tính vào hạn mức ảnh hằng ngày, không cần API key, nhận tới 10 ảnh tham chiếu. "
                "⚠️ Không phải API chính thức của Google.", settings=[MODEL]),
-    MuapiImage("muapi_img", "MuAPI – Open Generative AI (Nano Banana 2, Flux, Seedream, GPT Image...)",
-               "Dùng chung key MuAPI. Muốn giữ nhân vật, chọn model '-edit' (vd nano-banana-2-edit: tới 14 ảnh tham "
-               "chiếu). Trả tiền theo ảnh.", key_env="MUAPI_API_KEY", key_link="https://muapi.ai/access-keys",
-               settings=[MODEL]),
     CLIImage("agy_img", "Antigravity CLI (Nano Banana, theo gói – không tốn tiền theo ảnh)",
              "Dùng tài khoản Antigravity đã đăng nhập ở mục Viết kịch bản. Nano Banana nhận nhiều ảnh tham chiếu nên "
              "giữ nhân vật giống video mẫu. Mỗi ảnh ~1–2 phút, tính vào hạn mức của tài khoản. Bấm Kết nối để vẽ thử "
