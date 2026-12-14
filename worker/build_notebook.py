@@ -112,7 +112,7 @@ get("h94/IP-Adapter", allow_patterns=["sdxl_models/ip-adapter_sdxl_vit-h.safeten
 get("stabilityai/stable-diffusion-xl-base-1.0", allow_patterns=["*.json", "*.txt", "*.fp16.safetensors"])
 print("PREFETCH_SDXL_DONE")
 """
-if not os.path.exists("prefetch.log") or "PREFETCH_SDXL_DONE" not in open("prefetch.log").read():
+if not os.path.exists("prefetch.log") or "PREFETCH_SDXL_DONE" not in open("prefetch.log", encoding="utf-8", errors="replace").read():
     subprocess.Popen([sys.executable, "-c", PREFETCH], stdout=open("prefetch.log", "w"), stderr=subprocess.STDOUT)
 
 if not os.path.exists("cloudflared"):
@@ -148,7 +148,7 @@ for _ in range(120):
     except Exception:
         time.sleep(2)
 if info is None:
-    print(open("worker.log").read()[-3000:])
+    print(open("worker.log", encoding="utf-8", errors="replace").read()[-3000:])
     raise SystemExit("❌ Worker không khởi động được – xem log ở trên.")
 
 print("=" * 72)
@@ -163,6 +163,7 @@ print("Thử nhanh: mở URL/health trên trình duyệt, thấy {\"error\": \"i
     md("### ④ Theo dõi worker\nCứ để ô này chạy trong lúc dùng app. Bấm ■ để dừng theo dõi (worker vẫn chạy)."),
     code(r'''
 from IPython.display import clear_output
+# log đọc kiểu errors="replace": thanh tiến độ khi tải model đôi khi bị cắt giữa ký tự (byte lẻ như 0x96)
 
 try:
     while True:
@@ -174,7 +175,7 @@ try:
                   f"Đang chờ: {h['queue']}")
         except Exception as e:
             print("⚠️ Worker không phản hồi:", e)
-        log = open("prefetch.log").read() if os.path.exists("prefetch.log") else ""
+        log = open("prefetch.log", encoding="utf-8", errors="replace").read() if os.path.exists("prefetch.log") else ""
         err = ("lỗi ❌ " + log[-300:]) if "Error" in log else "đang tải…"
         wan_done = "PREFETCH_WAN_DONE" in log or "PREFETCH_WAN_SKIP" in log
         print("Tải trước model ảnh FLUX:", "xong ✅" if "PREFETCH_DONE" in log else err,
@@ -185,7 +186,7 @@ try:
               err if "PREFETCH_VIDEO_DONE" in log else "chờ",
               " · SDXL (dự phòng):", "xong ✅" if "PREFETCH_SDXL_DONE" in log else "chờ")
         print("\n--- log worker ---")
-        print("".join(open("worker.log").readlines()[-15:]))
+        print("".join(open("worker.log", encoding="utf-8", errors="replace").readlines()[-15:]))
         time.sleep(15)
 except KeyboardInterrupt:
     print("Đã dừng theo dõi (worker vẫn chạy).")
