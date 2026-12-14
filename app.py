@@ -214,7 +214,8 @@ def model_selector(p: Provider, key: str, filt=None) -> str:
 
 def open_login_window(p: Provider) -> None:
     """Mở một cửa sổ terminal mới để đăng nhập CLI (đăng nhập qua trình duyệt)."""
-    subprocess.Popen(p.login_command(), creationflags=subprocess.CREATE_NEW_CONSOLE, env={**os.environ, **CLI_ENV})
+    env = gflow.env() if p.pid in ("gflow", "gflow_img") else {**os.environ, **CLI_ENV}  # gflow: tin chứng chỉ Windows
+    subprocess.Popen(p.login_command(), creationflags=subprocess.CREATE_NEW_CONSOLE, env=env)
 
 
 def provider_card(p: Provider) -> None:

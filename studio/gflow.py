@@ -9,9 +9,12 @@ import datetime as dt
 import functools
 import json
 import os
+import ssl
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -25,6 +28,43 @@ ENV = {
     "GFLOW_CLI_LEASE_WAIT_SECONDS": "3600",  # nhiều cảnh song song: chờ nhau dùng hồ sơ trình duyệt thay vì báo lỗi
     "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1", "TERM": "dumb",
 }
+_CA_LOCK = threading.Lock()
+
+
+def ca_bundle() -> str:
+    """Windows: file PEM gồm chứng chỉ gốc của certifi + chứng chỉ trong kho Windows. Mạng công ty kiểm tra SSL bằng
+    chứng chỉ riêng (chỉ có trong kho Windows) nên Python của gflow báo "self-signed certificate in certificate chain"
+    khi kiểm tra phiên Flow → đăng nhập xong vẫn báo lỗi mạng. Tạo lại mỗi ngày; "" nếu không phải Windows / lỗi."""
+    if sys.platform != "win32":
+        return ""
+    path = Path(tempfile.gettempdir()) / "video_auto_ca_bundle.pem"
+    with _CA_LOCK:
+        try:
+            if path.exists() and time.time() - path.stat().st_mtime < 86400:
+                return str(path)
+            import certifi
+            pems = [Path(certifi.where()).read_text(encoding="utf-8")]
+            for store in ("ROOT", "CA"):
+                pems += [ssl.DER_cert_to_PEM_cert(der) for der, enc, _ in ssl.enum_certificates(store)
+                         if enc == "x509_asn"]
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(chr(10).join(pems), encoding="ascii", errors="ignore")
+            tmp.replace(path)
+            return str(path)
+        except Exception:
+            return str(path) if path.exists() else ""
+
+
+def env() -> dict:
+    """Biến môi trường khi chạy gflow (cả cửa sổ đăng nhập): tắt thống kê, tin chứng chỉ của Windows."""
+    out = {**os.environ, **ENV}
+    if not os.environ.get("SSL_CERT_FILE"):
+        ca = ca_bundle()
+        if ca:
+            out["SSL_CERT_FILE"] = ca
+    return out
+
+
 # dự phòng khi không đọc được `gflow models` (gflow-cli 0.118, 12/2026)
 VIDEO_FALLBACK = {"omni-1.2-flash": list(range(3, 16)), "veo-lite": [4, 6, 8], "veo-lite-lp": [4, 6, 8]}
 IMAGE_FALLBACK = ["nano2", "nano3", "nano2-lite", "imagen4"]
@@ -96,7 +136,7 @@ def run(args: list[str], log: Callable[[str], None] | None = None, timeout: int 
         args = [*args[:cut], "--json", *args[cut:]]
     cmd = [exe(exe_path), *args]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,
-                         encoding="utf-8", errors="replace", creationflags=_NO_WINDOW, env={**os.environ, **ENV})
+                         encoding="utf-8", errors="replace", creationflags=_NO_WINDOW, env=env())
     err_lines: list[str] = []
     out_parts: list[str] = []
 
@@ -148,6 +188,9 @@ def check_login(exe_path: str = "", profile: str = "") -> tuple[bool, str]:
     code, _, text = run(["auth", "status", *profile_args(profile)], timeout=120, exe_path=exe_path, json_out=False)
     if code == 0:
         return True, ""
+    if any(x in text for x in ("network problem", "ConnectError", "CERTIFICATE_VERIFY_FAILED")):
+        return False, ("Không kiểm tra được phiên Flow do lỗi mạng (mạng công ty chặn / kiểm tra SSL?). Thử lại hoặc "
+                       "dùng mạng khác. " + text[-200:])
     return False, ("Chưa đăng nhập Google cho gflow (hoặc phiên đã hết hạn): bấm 🔑 Mở cửa sổ đăng nhập, đăng nhập "
                    "tài khoản có gói Google AI rồi bấm Kết nối lại. " + text[-200:])
 
