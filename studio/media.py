@@ -1,6 +1,7 @@
 """Tiện ích ffmpeg: chạy lệnh, đo thời lượng, tải file."""
 from __future__ import annotations
 
+import functools
 import re
 import subprocess
 from pathlib import Path
@@ -24,11 +25,50 @@ def ffmpeg(args: list[str], cwd: Path | None = None) -> None:
         raise MediaError(f"ffmpeg lỗi: {r.stderr.strip()[-1500:]}")
 
 
+def ffmpeg_out(args: list[str]) -> tuple[bytes, str]:
+    """Chạy ffmpeg, trả (stdout dạng bytes, stderr) – dùng khi cần đọc dữ liệu ra (âm thanh thô, showinfo...)."""
+    cmd = [ffmpeg_exe(), "-hide_banner", "-nostdin", *args]
+    r = subprocess.run(cmd, capture_output=True, creationflags=_NO_WINDOW)
+    if r.returncode != 0:
+        raise MediaError(f"ffmpeg lỗi: {r.stderr.decode('utf-8', 'replace').strip()[-1500:]}")
+    return r.stdout, r.stderr.decode("utf-8", "replace")
+
+
+def scene_changes(video: Path, threshold: float = 0.3) -> list[float]:
+    """Thời điểm chuyển cảnh (giây) theo bộ dò cảnh của ffmpeg, chạy trên bản thu nhỏ cho nhanh."""
+    _, err = ffmpeg_out(["-i", str(video), "-an", "-vf", f"scale=320:-2,select='gt(scene,{threshold})',showinfo",
+                         "-f", "null", "-"])
+    return [float(x) for x in re.findall(r"pts_time:([\d.]+)", err)]
+
+
+def read_pcm(path: Path, start: float = 0.0, seconds: float | None = None, sr: int = 22050):
+    """Âm thanh mono float32 (numpy) của một đoạn file, để đo độ to."""
+    import numpy as np
+    args = ["-ss", f"{max(0.0, start):.3f}", "-i", str(path)] + (["-t", f"{seconds:.3f}"] if seconds else [])
+    data, _ = ffmpeg_out([*args, "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"])
+    return np.frombuffer(data, np.float32)
+
+
+def _ffmpeg_info(path: Path) -> str:
+    """Phần thông tin của `ffmpeg -i` (stderr). Nhớ theo (đường dẫn, thời điểm sửa, cỡ file): đo thời lượng, kích
+    thước, fps, có tiếng hay không của cùng một file chỉ chạy ffmpeg một lần."""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return _ffmpeg_info_run(str(path), 0, 0)
+    return _ffmpeg_info_run(str(path), st.st_mtime_ns, st.st_size)
+
+
+@functools.lru_cache(maxsize=512)
+def _ffmpeg_info_run(path: str, _mtime: int, _size: int) -> str:
+    r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", path], capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
+    return r.stderr
+
+
 def duration(path: Path) -> float:
     """Thời lượng (giây) đọc từ thông tin ffmpeg -i (không cần ffprobe)."""
-    r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
-    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr)
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", _ffmpeg_info(path))
     if not m:
         raise MediaError(f"Không đọc được thời lượng của {path.name}")
     h, mi, s = m.groups()
@@ -37,19 +77,16 @@ def duration(path: Path) -> float:
 
 def video_info(path: Path) -> tuple[int, int, float]:
     """(rộng, cao, fps) của luồng hình đầu tiên."""
-    r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
-    m = re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", r.stderr)
+    info = _ffmpeg_info(path)
+    m = re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", info)
     if not m:
         raise MediaError(f"Không đọc được kích thước video {path.name}")
-    f = re.search(r"(\d+(?:\.\d+)?) fps", r.stderr)
+    f = re.search(r"(\d+(?:\.\d+)?) fps", info)
     return int(m.group(1)), int(m.group(2)), float(f.group(1)) if f else 30.0
 
 
 def has_audio(path: Path) -> bool:
-    r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
-    return "Audio:" in r.stderr
+    return "Audio:" in _ffmpeg_info(path)
 
 
 def to_wav(src: Path, dst: Path) -> None:
@@ -132,13 +169,47 @@ def ken_burns(image: Path, out: Path, seconds: float, w: int, h: int, motion: st
 
 
 # ---------------------------------------------------------------- âm thanh
+def place_sounds(out: Path, total: float, events: list[tuple[Path, float, float]]) -> Path | None:
+    """Rãnh tiếng động: đặt từng file âm thanh đúng giây t trên dòng thời gian, mỗi cái một âm lượng.
+    events = [(file, t giây, âm lượng 0..1)]. Trả None nếu không có gì."""
+    events = [(Path(f), t, v) for f, t, v in events if Path(f).exists() and 0 <= t < total and v > 0]
+    if not events:
+        return None
+    parts: list[Path] = []
+    for k in range(0, len(events), 40):  # ffmpeg chịu được nhiều đầu vào, nhưng chia nhóm cho chắc
+        chunk = events[k:k + 40]
+        args, chains = [], []
+        for n, (f, t, v) in enumerate(chunk):
+            ms = int(round(t * 1000))
+            args += ["-i", str(f)]
+            chains.append(f"[{n}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
+                          f"volume={v:.3f},adelay={ms}|{ms}[s{n}]")
+        mix = "".join(f"[s{n}]" for n in range(len(chunk)))
+        chains.append(f"{mix}amix=inputs={len(chunk)}:duration=longest:normalize=0,apad=whole_dur={total:.3f},"
+                      f"atrim=0:{total:.3f}[out]")
+        part = out.with_name(f"{out.stem}_{k // 40}.wav")
+        ffmpeg([*args, "-filter_complex", ";".join(chains), "-map", "[out]", "-ar", "44100", "-ac", "2",
+                "-c:a", "pcm_s16le", str(part)])
+        parts.append(part)
+    if len(parts) == 1:
+        parts[0].replace(out)
+        return out
+    ffmpeg([a for f in parts for a in ("-i", str(f))] + [
+        "-filter_complex", "".join(f"[{n}:a]" for n in range(len(parts))) + f"amix=inputs={len(parts)}:normalize=0[out]",
+        "-map", "[out]", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(out)])
+    for f in parts:
+        f.unlink(missing_ok=True)
+    return out
+
+
 def mix_audio(out: Path, total: float, voice: Path | None = None, clip_audio: Path | None = None,
               clip_volume: float = 0.5, music: Path | None = None, music_volume: float = 0.12,
-              ducking: bool = True) -> Path | None:
-    """Trộn lời đọc + âm thanh gốc của clip + nhạc nền (nhạc tự nhỏ lại khi có lời đọc)."""
-    if not (voice or clip_audio or music):
+              ducking: bool = True, sfx: Path | None = None) -> Path | None:
+    """Trộn lời đọc + âm thanh gốc của clip + tiếng động + nhạc nền (nhạc tự nhỏ lại khi có lời đọc).
+    sfx: rãnh tiếng động đã đặt sẵn đúng thời điểm (place_sounds), trộn nguyên âm lượng."""
+    if not (voice or clip_audio or music or sfx):
         return None
-    if voice and not clip_audio and not music:
+    if voice and not clip_audio and not music and not sfx:
         return voice
     # đệm mọi nguồn cho đủ tổng thời lượng (sidechaincompress dừng khi nguồn ngắn nhất hết)
     fmt = f"aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=whole_dur={total:.3f}"
@@ -158,6 +229,11 @@ def mix_audio(out: Path, total: float, voice: Path | None = None, clip_audio: Pa
         args += ["-i", str(clip_audio)]
         chains.append(f"[{idx}:a]{fmt},volume={clip_volume:.3f}[c]")
         mix.append("[c]")
+        idx += 1
+    if sfx:
+        args += ["-i", str(sfx)]
+        chains.append(f"[{idx}:a]{fmt}[x]")
+        mix.append("[x]")
         idx += 1
     if music:
         args += ["-stream_loop", "-1", "-i", str(music)]
@@ -186,12 +262,3 @@ def clip_audio_segment(clip: Path, dst: Path, seconds: float) -> Path:
     return dst
 
 
-def check_ffmpeg() -> dict:
-    """Kiểm tra ffmpeg có libx264 và libass (in cứng phụ đề) không."""
-    exe = ffmpeg_exe()
-    out = subprocess.run([exe, "-hide_banner", "-filters"], capture_output=True, text=True,
-                         encoding="utf-8", errors="replace", creationflags=_NO_WINDOW).stdout
-    enc = subprocess.run([exe, "-hide_banner", "-encoders"], capture_output=True, text=True,
-                         encoding="utf-8", errors="replace", creationflags=_NO_WINDOW).stdout
-    return {"exe": exe, "subtitles_filter": " subtitles " in out, "libx264": "libx264" in enc,
-            "mov_text": "mov_text" in enc}

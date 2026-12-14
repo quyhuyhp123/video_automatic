@@ -22,9 +22,13 @@ def new_data(name: str) -> dict:
         "title": "", "topic": "", "extra": "",
         "style": "RND_ALL", "style_pick": pick,
         "style_anchor": STYLES[pick]["anchor"], "character": STYLES[pick]["character"],
-        "aspect": "16:9", "total_seconds": 30, "clip_seconds": 5, "primary_lang": "vi",
-        "scenes": [],  # {"narration": {lang: text}, "visual_prompt": str, "sound": str, "clip": str, "clip_prompt": str, "clip_error": str}
-        "video": {"provider": "", "model": "", "params": {}, "price_per_second": 0.0, "use_image": True},  # "" = tự chọn nguồn video AI đã kết nối
+        "aspect": "16:9", "total_seconds": 30, "clip_seconds": 5, "shot_seconds": 5, "primary_lang": "vi",
+        # cảnh: {"narration": {lang: text}, "visual_prompt": str (= prompt shot 1), "shots": [{"id", "prompt", "end",
+        #        "frame", "frame_sig", "end_frame", "end_sig", "seed"...}], "sound": str, "frame": str (= ảnh shot 1),
+        #        "clip": str, "clip_prompt": str, "clip_error": str}
+        "scenes": [],
+        "video": {"provider": "", "model": "", "params": {}, "price_per_second": 0.0, "use_image": True,  # "" = tự chọn
+                  "end_frames": False},  # Frames to video: thêm ảnh khung hình cuối cho mỗi shot
         "image": {"provider": "", "price_per_image": 0.04, "use_ref": True},
         "character_image": "",
         "audio": {"music": "", "music_volume": 12, "ducking": True, "keep_clip_audio": False, "clip_volume": 50},
@@ -33,10 +37,17 @@ def new_data(name: str) -> dict:
     }
 
 
+def active_shots(shots: list[dict]) -> list[dict]:
+    """Các shot được dựng của một cảnh: shot có prompt (bỏ shot trống); không shot nào có prompt thì shot đầu. Dùng
+    chung cho giao diện, make_clip và rãnh tiếng động để thời điểm từng shot khớp nhau."""
+    return [x for x in shots if (x.get("prompt") or "").strip()] or shots[:1]
+
+
 class Project:
     def __init__(self, path: Path):
         self.path = path
         self.data: dict = json.loads((path / "project.json").read_text(encoding="utf-8"))
+        self._saved = self._dump()  # nội dung đã có trên đĩa: save() bỏ qua khi không có gì đổi
 
     @classmethod
     def create(cls, name: str) -> "Project":
@@ -45,10 +56,25 @@ class Project:
         (folder / "project.json").write_text(json.dumps(new_data(name), ensure_ascii=False, indent=2), encoding="utf-8")
         return cls(folder)
 
+    def _dump(self) -> str:
+        return json.dumps(self.data, ensure_ascii=False, indent=2)
+
     def save(self) -> None:
+        """Ghi project.json khi dữ liệu đổi (app gọi save() nhiều lần mỗi lần chạy lại giao diện)."""
+        text = self._dump()
+        if text == self._saved:
+            return
         tmp = self.path / "project.json.tmp"
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.path / "project.json")
+        tmp.write_text(text, encoding="utf-8")
+        for attempt in range(20):  # Windows: antivirus / indexer đôi khi giữ file một lúc → thử lại thay vì báo lỗi
+            try:
+                tmp.replace(self.path / "project.json")
+                self._saved = text
+                return
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.1)
 
     def dir(self, *parts: str) -> Path:
         p = self.path.joinpath(*parts)

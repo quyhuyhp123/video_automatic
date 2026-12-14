@@ -11,8 +11,7 @@ from .llm import LLMProvider, complete_json
 PASS_SCORE = 8
 
 CHECK_PROMPT = """You are a strict quality checker for AI-generated keyframes of an animated video.
-The keyframe to check is the image file named at the end of this message (whatever its file name is, that file
-IS the generated keyframe). Open it, look carefully, then compare it with the descriptions below.
+{images}
 
 SCENE DESCRIPTION: {visual}
 MAIN CHARACTER: {character}{others}
@@ -21,8 +20,8 @@ VISUAL STYLE: {style}
 Check in this order of importance:
 1. Every character named in the scene description is present, each as a SEPARATE character (no merged/hybrid
    creatures), and there are no unwanted extra main characters.
-2. Each character matches its description: species, BODY SHAPE AND BUILD (e.g. very chubby / round / fat vs thin),
-   colors, clothing.
+2. Each character matches its description{ref_rule}: species, BODY SHAPE AND BUILD (e.g. very chubby / round / fat
+   vs thin), face, colors, clothing.
 3. The key action, pose and facial emotion of the scene.
 4. The setting and the important props.
 5. The visual style.
@@ -36,10 +35,25 @@ Return ONLY a JSON object:
 Give 8 or more only if points 1-3 are all correct."""
 
 
-def check_image(llm: LLMProvider, image: Path, visual: str, character: str, style: str, others: str = "") -> dict:
+ONE_IMAGE = ("The keyframe to check is the image file named at the end of this message (whatever its file name is, "
+             "that file IS the generated keyframe). Open it, look carefully, then compare it with the descriptions below.")
+WITH_REFS = ("Several images are attached, in this order (file ref_01 is the first). The FIRST image is the generated "
+             "keyframe to check. The others are REAL reference pictures of the characters, cut from the original "
+             "videos the user wants to match:\n{lines}\nOpen and look at all of them carefully, then compare the "
+             "keyframe with the reference pictures and the descriptions below.")
+
+
+def check_image(llm: LLMProvider, image: Path, visual: str, character: str, style: str, others: str = "",
+                refs: list[tuple[str, Path]] | None = None) -> dict:
+    """Chấm ảnh khung hình. refs = [(tên nhân vật, ảnh nhân vật thật từ tài liệu)]: AI so từng nhân vật với ảnh
+    thật của nó (đúng loài, mặt, dáng béo/gầy, màu lông, quần áo), không chỉ so với chữ mô tả."""
+    refs = [(n, Path(p)) for n, p in refs or [] if Path(p).exists()][:5]
+    images = (WITH_REFS.format(lines="\n".join(f"- image {k + 2}: {n}" for k, (n, _) in enumerate(refs)))
+              if refs else ONE_IMAGE)
     prompt = CHECK_PROMPT.format(visual=visual.strip(), character=character.strip(), style=style.strip(),
-                                 others=f"\nOTHER RECURRING CHARACTERS: {others.strip()}" if others.strip() else "")
-    data = complete_json(llm, prompt, images=[image])
+                                 others=f"\nOTHER RECURRING CHARACTERS: {others.strip()}" if others.strip() else "",
+                                 images=images, ref_rule=" AND LOOKS LIKE ITS REFERENCE PICTURE" if refs else "")
+    data = complete_json(llm, prompt, images=[image, *(p for _, p in refs)])
     if isinstance(data, list):
         data = data[0] if data and isinstance(data[0], dict) else {}
     try:
@@ -91,6 +105,7 @@ def best_of(draw: Callable[[str, Path], None], check: Callable[[Path], dict], pr
                     best[0].unlink(missing_ok=True)
                 best = (tmp, None)
                 break
+            res["try"] = t  # lần vẽ thứ mấy (để biết seed của ảnh được giữ)
             log(f"điểm {res['score']}/10" + (f" · {'; '.join(res['issues'][:3])}" if res["issues"] else ""))
             if best is None or best[1] is None or res["score"] > best[1]["score"]:
                 if best:

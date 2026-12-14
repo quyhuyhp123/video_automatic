@@ -9,3 +9,5 @@ music/
 stickman_jobs/
 *.pyc
 .llm_workdir/
+skills/
+*.part

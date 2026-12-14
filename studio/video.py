@@ -1,7 +1,16 @@
-"""Nhà cung cấp tạo video. Tham số dựng tự động từ schema; hỗ trợ ảnh khung hình đầu (image-to-video)."""
+"""Nhà cung cấp tạo video. Tham số dựng tự động từ schema; hỗ trợ ảnh khung hình đầu (image-to-video).
+
+Dựng cảnh theo cách của Google Flow:
+- Cảnh = nhiều shot (Scenebuilder / Jump to): mỗi shot có ảnh khung hình riêng, ghép bằng cú cắt, KHÔNG nối từ
+  khung hình cuối đã nhoè của shot trước.
+- Frames to video: model nhận được ảnh cuối thì gửi kèm ảnh khung hình kết thúc của shot.
+- Extend: shot dài hơn mức model tạo được một lần thì nối dài; model nhận được đoạn video (LTX 0.9.5) thì nối từ
+  17 khung cuối (giữ hướng và tốc độ chuyển động), không thì từ 1 khung cuối như trước.
+"""
 from __future__ import annotations
 
 import base64
+import functools
 import re
 import textwrap
 import time
@@ -12,6 +21,7 @@ import requests
 
 from . import falapi, media, worker_client
 from .base import TIMEOUT, Provider, ProviderError, Setting, auth_check, http_error
+from .project import active_shots
 
 NEGATIVE = "text, letters, captions, subtitles, watermark, logo, blurry, distorted anatomy, extra limbs"
 POLL_SECONDS = 6
@@ -20,6 +30,9 @@ Log = Callable[[str], None]
 # tên tham số ảnh đầu vào hay gặp ở các model image-to-video
 IMAGE_KEYS = ["image_url", "start_image_url", "first_frame_url", "first_frame_image", "start_image", "input_image",
               "image", "image_urls", "reference_image_urls"]
+# tên tham số ảnh khung hình CUỐI (Frames to video: Kling tail_image_url, các model first-last-frame...)
+END_IMAGE_KEYS = ["end_image_url", "tail_image_url", "last_frame_url", "last_image_url", "end_frame_url",
+                  "end_image", "last_image", "tail_image", "last_frame_image"]
 DURATION_KEYS = ("duration", "seconds", "duration_seconds", "durationseconds", "num_seconds", "video_length")
 AUDIO_KEYS = ("generate_audio", "enable_audio", "with_audio", "generateaudio", "audio")
 CLIP_CHOICES = list(range(2, 11))  # độ dài mỗi clip nhỏ (giây) người dùng chọn
@@ -85,6 +98,10 @@ def image_key(props: dict) -> str | None:
     return next((k for k in IMAGE_KEYS if k in props), None)
 
 
+def end_image_key(props: dict) -> str | None:
+    return next((k for k in END_IMAGE_KEYS if k in props), None)
+
+
 def find_video_url(obj) -> str | None:
     if isinstance(obj, str):
         return obj if obj.startswith("http") else None
@@ -110,6 +127,13 @@ def _clean(params: dict) -> dict:
     return {k: v for k, v in params.items() if not k.startswith("_")}
 
 
+def _put_end_image(body: dict, props: dict, end_image: Path | None) -> None:
+    """Gửi kèm ảnh khung hình cuối nếu model có tham số cho nó (Frames to video)."""
+    k = end_image_key(props) if end_image else None
+    if k:
+        body[k] = media.data_uri(end_image)
+
+
 def duration_key(props: dict, params: dict) -> str | None:
     return next((k for k in list(params) + list(props) if k.lower() in DURATION_KEYS), None)
 
@@ -126,15 +150,19 @@ def fit_duration(props: dict, params: dict, seconds: float) -> dict:
     return {**params, key: fitted} if fitted is not None else dict(params)
 
 
-def plan_parts(props: dict, params: dict, seconds: float) -> list[float]:
-    """Dự tính các đoạn model phải tạo cho 1 clip `seconds` giây (vd Colab 10s → [6, 4])."""
+def plan_parts(props: dict, params: dict, seconds: float, shots: int = 1) -> list[float]:
+    """Dự tính các đoạn model phải tạo cho 1 cảnh `seconds` giây chia đều cho `shots` shot
+    (vd Colab 10s, 1 shot → [6, 4]; 10s, 2 shot → [5, 5])."""
     parts: list[float] = []
-    total = 0.0
-    while total < seconds - 0.25 and len(parts) < MAX_PARTS:
-        need = seconds - total
-        d = clip_seconds(fit_duration(props, params, need), need)
-        parts.append(d)
-        total += d
+    per = seconds / max(1, shots)
+    for _ in range(max(1, shots)):
+        total, n = 0.0, 0
+        while total < per - 0.25 and n < MAX_PARTS:
+            need = per - total
+            d = clip_seconds(fit_duration(props, params, need), need)
+            parts.append(d)
+            total += d
+            n += 1
     return parts
 
 
@@ -146,10 +174,13 @@ def last_frame(video: Path, out: Path) -> Path:
     return out
 
 
-def join_parts(parts: list[Path], out: Path, seconds: float | None = None) -> Path:
-    """Ghép các đoạn (bỏ khung hình trùng ở đầu đoạn nối), giữ tiếng nếu có, cắt đúng độ dài."""
-    w, h, fps = media.video_info(parts[0])
-    fps = fps if 10 <= fps <= 60 else 24
+def join_parts(parts: list[Path], out: Path, seconds: float | None, cont: list[bool],
+               ends: list[float | None]) -> Path:
+    """Ghép các đoạn, giữ tiếng nếu có, cắt đúng độ dài. cont[i] = đoạn i nối dài đoạn trước (khung đầu của nó trùng
+    khung cuối đoạn trước → bỏ 1 khung); False = cú cắt sang shot mới (giữ nguyên). ends[i] = chỉ lấy đoạn i tới
+    giây này (shot dài hơn phần của nó trong cảnh); None = cả đoạn."""
+    w, h, fps0 = media.video_info(parts[0])
+    fps = fps0 if 10 <= fps0 <= 60 else 24
     w, h = w // 2 * 2, h // 2 * 2
     audio = [media.has_audio(p) for p in parts]
     args: list[str] = []
@@ -157,14 +188,19 @@ def join_parts(parts: list[Path], out: Path, seconds: float | None = None) -> Pa
         args += ["-i", str(p)]
     extra, filt, labels = len(parts), [], ""
     for i, p in enumerate(parts):
-        ss = 1.0 / fps if i else 0.0  # khung đầu đoạn sau = khung cuối đoạn trước
-        d = max(0.1, media.duration(p) - ss)
-        filt.append(f"[{i}:v]trim=start={ss:.4f},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,"
-                    f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps:g},format=yuv420p[v{i}]")
+        # khung đầu đoạn nối = khung cuối đoạn trước → bỏ đúng 1 khung (cắt ở nửa khung: 1/fps làm tròn 4 chữ số
+        # có thể lớn hơn thời điểm khung thứ 2 và bỏ mất 2 khung)
+        ss = 0.5 / fps if cont[i] else 0.0
+        end = ends[i] or media.duration(p)
+        d = max(0.1, end - ss)
+        # bộ lọc fps làm rơi khung cuối của mỗi đoạn: chỉ dùng khi đoạn có fps khác
+        conv = "" if abs((media.video_info(p)[2] if i else fps0) - fps) < 0.01 else f"fps={fps:g},"
+        filt.append(f"[{i}:v]trim=start={ss:.4f}:end={end:.4f},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                    f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,{conv}format=yuv420p[v{i}]")
         labels += f"[v{i}]"
         if any(audio):
             if audio[i]:
-                filt.append(f"[{i}:a]atrim=start={ss:.4f},asetpts=PTS-STARTPTS,aresample=48000,"
+                filt.append(f"[{i}:a]atrim=start={ss:.4f}:end={end:.4f},asetpts=PTS-STARTPTS,aresample=48000,"
                             f"aformat=channel_layouts=stereo,apad,atrim=end={d:.4f}[a{i}]")
             else:
                 args += ["-f", "lavfi", "-t", f"{d:.4f}", "-i", "anullsrc=r=48000:cl=stereo"]
@@ -172,7 +208,11 @@ def join_parts(parts: list[Path], out: Path, seconds: float | None = None) -> Pa
                 extra += 1
             labels += f"[a{i}]"
     n, has_a = len(parts), any(audio)
-    filt.append(f"{labels}concat=n={n}:v=1:a={int(has_a)}[v]" + ("[a]" if has_a else ""))
+    filt.append(f"{labels}concat=n={n}:v=1:a={int(has_a)}[vc]" + ("[a]" if has_a else ""))
+    # Sau khi ghép: đánh lại thời gian theo số thứ tự khung (scale/pad làm mất thời lượng khung cuối nên concat đặt
+    # khung đầu đoạn sau trùng giờ khung cuối đoạn trước, fps sẽ bỏ 1 khung), rồi mới đặt fps cố định (đặt ở từng
+    # đoạn thì mỗi đoạn rơi 1 khung cuối). Có cắt -t thì đệm thêm 1 khung để khung cuối không rơi khi tổng vừa khít.
+    filt.append(f"[vc]setpts=N/({fps:g}*TB),{'tpad=stop=1:stop_mode=clone,' if seconds else ''}fps={fps:g}[v]")
     args += ["-filter_complex", ";".join(filt), "-map", "[v]"] + (["-map", "[a]", "-c:a", "aac", "-b:a", "192k"] if has_a else [])
     if seconds:
         args += ["-t", f"{seconds:.3f}"]
@@ -181,49 +221,88 @@ def join_parts(parts: list[Path], out: Path, seconds: float | None = None) -> Pa
     return out
 
 
-def make_clip(vp: "VideoProvider", model: str, prompt: str, params: dict, out: Path, log: Log,
-              image: Path | None, seconds: float) -> Path:
-    """Tạo 1 clip AI dài đúng `seconds` giây.
-
-    Model chỉ tạo được tối đa N giây mỗi lần (Veo 8s, Colab 6s...) → tạo đoạn đầu, lấy khung hình cuối làm ảnh
-    bắt đầu cho đoạn tiếp theo (image-to-video) để chuyển động liền mạch, rồi ghép lại và cắt đúng độ dài.
-    Model không nhận ảnh thì đoạn sau là 1 góc máy mới của cùng cảnh (giống video nhiều shot trên Gemini).
-    """
-    if getattr(vp, "needs_image", False) or vp.pid == "demo":  # ảnh tĩnh + zoom: không cần nối
-        return vp.generate(model, prompt, fit_duration(vp.schema(model), params, seconds), out, log, image=image)
-    props = vp.schema(model)
+def _shot_parts(vp: "VideoProvider", model: str, props: dict, params: dict, shot: dict, seconds: float,
+                work: Path, k: int, log: Log, many: bool = False) -> tuple[list[Path], float]:
+    """Tạo 1 shot dài `seconds` giây (một hoặc nhiều đoạn nối dài). shot = {"prompt", "image"?, "end"?}."""
     try:
-        chain_img = bool(image) or vp.supports_image(model)
+        img_ok = bool(shot.get("image")) or vp.supports_image(model)
     except Exception:
-        chain_img = bool(image)
+        img_ok = bool(shot.get("image"))
+    cond_ok = vp.supports_cond_video(model)
+    end = shot.get("end") if vp.supports_end_image(model) else None
+    parts: list[Path] = []
+    total = 0.0
+    while total < seconds - 0.25 and len(parts) < MAX_PARTS:
+        need = seconds - total
+        p = fit_duration(props, params, need)
+        d = clip_seconds(p, need)
+        final = d >= need - 0.25 or len(parts) == MAX_PARTS - 1  # đoạn cuối của shot: gắn ảnh khung hình cuối
+        part = work / f"shot{k}_part{len(parts)}.mp4"
+        tag = (f"shot {k + 1}" if k or many else "clip") + (f" · đoạn nối {len(parts)}" if parts else "")
+        how = ""
+        kw: dict = {"end_image": end} if end and final else {}
+        prompt = shot["prompt"]
+        if not parts:
+            kw["image"] = shot.get("image")
+        elif cond_ok:  # Extend kiểu Flow: nối từ nhiều khung cuối của đoạn trước
+            kw["cond_video"] = parts[-1]
+            prompt += " The action continues smoothly."
+            how = ", nối từ 17 khung cuối"
+        elif img_ok:
+            kw["image"] = last_frame(parts[-1], work / f"shot{k}_last{len(parts)}.png")
+            prompt += " The action continues smoothly from the first frame."
+            how = ", nối từ khung hình cuối"
+        else:
+            prompt += " Different camera angle, same moment, continuing the action."
+        log(f"Đang tạo {tag} ({d:g}s{how}{', có ảnh cuối' if kw.get('end_image') else ''})...")
+        vp.generate(model, prompt, p, part, (lambda m, t=tag: log(f"{t}: {m}")), **kw)
+        got = media.duration(part)
+        if got < 0.5:
+            raise ProviderError(f"Model trả về clip quá ngắn ({got:.2f}s).")
+        parts.append(part)
+        total += got - (1 / 24 if len(parts) > 1 else 0)
+    if total < seconds - 0.25:
+        log(f"⚠️ Shot {k + 1}: chỉ tạo được {total:.1f}s / {seconds:.1f}s.")
+    return parts, total
+
+
+def make_clip(vp: "VideoProvider", model: str, shots: list[dict], params: dict, out: Path, log: Log,
+              seconds: float) -> Path:
+    """Tạo clip của 1 cảnh dài đúng `seconds` giây, theo cách Flow dựng cảnh.
+
+    shots = [{"prompt": str, "image": ảnh đầu | None, "end": ảnh cuối | None}, ...]: thời lượng chia đều cho các
+    shot; mỗi shot bắt đầu từ ảnh khung hình riêng và ghép với shot trước bằng cú cắt (như Flow · Jump to / dựng
+    nhiều shot), thay vì nối từ khung hình cuối đã nhoè. Shot dài hơn mức model tạo một lần (Wan 5s, LTX 6s...) thì
+    nối dài (Extend): model nhận đoạn video thì nối từ 17 khung cuối, không thì từ khung hình cuối, model không nhận
+    ảnh thì đoạn sau là một góc máy mới. Model nhận ảnh cuối: gửi kèm ảnh kết thúc của shot (Frames to video).
+    """
+    shots = active_shots(shots)
+    if vp.single_shot:  # ảnh tĩnh + zoom, demo: một ảnh cho cả cảnh
+        s = shots[0]
+        return vp.generate(model, s["prompt"], fit_duration(vp.schema(model), params, seconds), out, log,
+                           image=s.get("image"))
+    props = vp.schema(model)
     work = out.with_name(out.stem + "_parts")
     work.mkdir(parents=True, exist_ok=True)
-    parts: list[Path] = []
-    total, start = 0.0, image
+    pieces: list[Path] = []
+    cont: list[bool] = []
+    ends: list[float | None] = []
+    per = seconds / len(shots)
     try:
-        while total < seconds - 0.25 and len(parts) < MAX_PARTS:
-            need = seconds - total
-            p = fit_duration(props, params, need)
-            part = work / f"part{len(parts)}.mp4"
-            tag = f"đoạn {len(parts) + 1}" if parts else "clip"
-            log(f"Đang tạo {tag} ({clip_seconds(p, need):g}s, cần thêm {need:.1f}s)...")
-            msg = (lambda m, t=tag: log(f"{t}: {m}"))
-            if parts and not chain_img:
-                vp.generate(model, prompt + " Different camera angle, same moment, continuing the action.", p, part, msg)
-            else:
-                vp.generate(model, prompt if not parts else prompt + " The action continues smoothly from the first frame.",
-                            p, part, msg, image=start)
-            got = media.duration(part)
-            if got < 0.5:
-                raise ProviderError(f"Model trả về clip quá ngắn ({got:.2f}s).")
-            parts.append(part)
-            total += got - (1 / 24 if len(parts) > 1 else 0)
-            if total < seconds - 0.25 and chain_img:
-                start = last_frame(part, work / f"last{len(parts)}.png")
-        if total < seconds - 0.25:
-            log(f"⚠️ Chỉ tạo được {total:.1f}s / {seconds:g}s.")
-        log(f"Ghép {len(parts)} đoạn → {min(total, seconds):.1f}s" if len(parts) > 1 else "Cắt đúng độ dài...")
-        join_parts(parts, out, seconds)
+        for k, shot in enumerate(shots):
+            got, total = _shot_parts(vp, model, props, params, shot, per, work, k, log, many=len(shots) > 1)
+            pieces += got
+            cont += [j > 0 for j in range(len(got))]
+            ends += [None] * len(got)
+            if len(shots) > 1 and k < len(shots) - 1 and total > per + 0.05:  # model tạo dư (vd tối thiểu 3s):
+                ends[-1] = max(0.5, media.duration(got[-1]) - (total - per))  # cắt bớt để shot sau đủ phần
+        if len(shots) > 1:
+            log(f"Ghép {len(shots)} shot ({len(pieces)} đoạn) bằng cú cắt → {seconds:g}s")
+        elif len(pieces) > 1:
+            log(f"Ghép {len(pieces)} đoạn nối dài → {seconds:g}s")
+        else:
+            log("Cắt đúng độ dài...")
+        join_parts(pieces, out, seconds, cont, ends)
     finally:
         for f in work.glob("*"):
             f.unlink(missing_ok=True)
@@ -235,7 +314,7 @@ def audio_capable(vp: "VideoProvider", model: str, props: dict | None = None) ->
     """Model video có tự tạo tiếng (tiếng động, nhạc, giọng nhân vật) không."""
     if vp.pid == "veo":
         return not model.startswith("veo-2")
-    if vp.pid == "sora":
+    if vp.pid in ("sora", "omni"):
         return True
     if vp.pid in ("fal", "replicate"):
         try:
@@ -248,6 +327,7 @@ def audio_capable(vp: "VideoProvider", model: str, props: dict | None = None) ->
 
 class VideoProvider(Provider):
     needs_image = False  # True = bắt buộc có ảnh khung hình (vd: Ảnh tĩnh + zoom/lia máy)
+    single_shot = False  # True = một ảnh cho cả cảnh (ảnh tĩnh + zoom, demo): không chia shot
 
     def schema(self, model: str) -> dict:
         """Thuộc tính đầu vào của model: {tên: spec}."""
@@ -256,14 +336,30 @@ class VideoProvider(Provider):
     def supports_image(self, model: str) -> bool:
         return bool(image_key(self.schema(model)))
 
+    def supports_end_image(self, model: str) -> bool:
+        """Nhận ảnh khung hình cuối (Frames to video: ảnh đầu + ảnh cuối): schema có tham số ảnh cuối."""
+        try:
+            return bool(end_image_key(self.schema(model)))
+        except Exception:
+            return False
+
+    def supports_cond_video(self, model: str) -> bool:
+        """Nối dài từ cả đoạn video trước (nhiều khung cuối) thay vì 1 khung hình."""
+        return False
+
     def default_params(self, model: str, aspect: str, seconds: float) -> dict:
         return build_params(self.schema(model), aspect, seconds)
 
-    def generate(self, model: str, prompt: str, params: dict, out: Path, log: Log, image: Path | None = None) -> Path:
+    def generate(self, model: str, prompt: str, params: dict, out: Path, log: Log, image: Path | None = None,
+                 end_image: Path | None = None, cond_video: Path | None = None) -> Path:
         raise NotImplementedError
 
     def price_hint(self, model: str) -> str:
         return ""
+
+
+def _b64(path: Path) -> str:
+    return base64.b64encode(Path(path).read_bytes()).decode()
 
 
 def _frame(params: dict) -> tuple[int, int]:
@@ -273,6 +369,7 @@ def _frame(params: dict) -> tuple[int, int]:
 
 # ---------------------------------------------------------------- Demo (miễn phí)
 class DemoProvider(VideoProvider):
+    single_shot = True
     def test(self):
         return True, "Connect success", ["demo"]
 
@@ -282,7 +379,7 @@ class DemoProvider(VideoProvider):
     def supports_image(self, model):
         return True
 
-    def generate(self, model, prompt, params, out, log, image=None):
+    def generate(self, model, prompt, params, out, log, image=None, end_image=None, cond_video=None):
         from PIL import Image, ImageDraw, ImageFont
 
         w, h = _frame(params)
@@ -326,6 +423,7 @@ class DemoProvider(VideoProvider):
 # ---------------------------------------------------------------- Ảnh tĩnh + zoom/lia máy (KHÔNG phải video AI)
 class MotionProvider(VideoProvider):
     needs_image = True
+    single_shot = True
 
     def test(self):
         return True, "Connect success", ["ken-burns"]
@@ -341,7 +439,7 @@ class MotionProvider(VideoProvider):
     def supports_image(self, model):
         return True
 
-    def generate(self, model, prompt, params, out, log, image=None):
+    def generate(self, model, prompt, params, out, log, image=None, end_image=None, cond_video=None):
         if not image:
             raise ProviderError("Nguồn này cần ảnh khung hình. Hãy tạo ảnh khung hình trước.")
         motion = params.get("motion", "auto")
@@ -366,7 +464,7 @@ class FalProvider(VideoProvider):
     def price_hint(self, model):
         return falapi.price_hint(self.key, model)
 
-    def generate(self, model, prompt, params, out, log, image=None):
+    def generate(self, model, prompt, params, out, log, image=None, end_image=None, cond_video=None):
         body = _clean(params)
         body["prompt"] = prompt
         if image:
@@ -374,6 +472,7 @@ class FalProvider(VideoProvider):
             if not k:
                 raise ProviderError("Model này không nhận ảnh đầu vào. Chọn model có 'image-to-video' trong tên.")
             body[k] = [media.data_uri(image)] if k.endswith("urls") else media.data_uri(image)
+        _put_end_image(body, self.schema(model), end_image)
         res = falapi.run(self.key, model, body, log)
         url = find_video_url(res)
         if not url:
@@ -382,6 +481,15 @@ class FalProvider(VideoProvider):
 
 
 # ---------------------------------------------------------------- Replicate
+@functools.lru_cache(maxsize=64)
+def _replicate_schema(api: str, key: str, model: str) -> dict:
+    r = requests.get(f"{api}/models/{model}", headers={"Authorization": f"Bearer {key}"}, timeout=TIMEOUT)
+    if r.status_code >= 400:
+        return {}
+    schemas = ((r.json().get("latest_version") or {}).get("openapi_schema") or {}).get("components", {}).get("schemas", {})
+    return {k: falapi.resolve(v, schemas) for k, v in schemas.get("Input", {}).get("properties", {}).items()}
+
+
 class ReplicateProvider(VideoProvider):
     API = "https://api.replicate.com/v1"
 
@@ -403,13 +511,9 @@ class ReplicateProvider(VideoProvider):
         return True, msg, list(dict.fromkeys(models))
 
     def schema(self, model):
-        r = requests.get(f"{self.API}/models/{model}", headers=self._h(), timeout=TIMEOUT)
-        if r.status_code >= 400:
-            return {}
-        schemas = ((r.json().get("latest_version") or {}).get("openapi_schema") or {}).get("components", {}).get("schemas", {})
-        return {k: falapi.resolve(v, schemas) for k, v in schemas.get("Input", {}).get("properties", {}).items()}
+        return _replicate_schema(self.API, self.key, model)
 
-    def generate(self, model, prompt, params, out, log, image=None):
+    def generate(self, model, prompt, params, out, log, image=None, end_image=None, cond_video=None):
         body = _clean(params)
         body["prompt"] = prompt
         if image:
@@ -417,6 +521,7 @@ class ReplicateProvider(VideoProvider):
             if not k:
                 raise ProviderError("Model này không nhận ảnh đầu vào.")
             body[k] = [media.data_uri(image)] if k.endswith("urls") else media.data_uri(image)
+        _put_end_image(body, self.schema(model), end_image)
         r = requests.post(f"{self.API}/models/{model}/predictions", headers=self._h(), json={"input": body}, timeout=120)
         if r.status_code >= 400:
             raise ProviderError(http_error(r))
@@ -465,7 +570,7 @@ class VeoProvider(VideoProvider):
     def supports_image(self, model):
         return True
 
-    def generate(self, model, prompt, params, out, log, image=None):
+    def generate(self, model, prompt, params, out, log, image=None, end_image=None, cond_video=None):
         instance: dict = {"prompt": prompt}
         if image:
             instance["image"] = {"bytesBase64Encoded": media.data_uri(image).split(",", 1)[1], "mimeType": "image/jpeg"}
@@ -491,6 +596,151 @@ class VeoProvider(VideoProvider):
         if not samples:
             raise ProviderError(f"Veo không trả video (có thể bị bộ lọc nội dung chặn): {resp.get('raiMediaFilteredReasons', resp)}")
         return media.download(samples[0]["video"]["uri"], out, headers=self._h())
+
+
+# ---------------------------------------------------------------- Google Gemini Omni Flash (Gemini API · Interactions)
+def _find_media(obj, kind: str = "video") -> dict | None:
+    """Tìm phần nội dung video ({"type": "video", "data" | "uri", ...}) trong kết quả Interactions API."""
+    if isinstance(obj, dict):
+        mime = str(obj.get("mime_type") or obj.get("mimeType") or "")
+        if (obj.get("type") == kind or mime.startswith(kind + "/")) and (obj.get("data") or obj.get("uri")):
+            return obj
+        for k, v in obj.items():
+            if k == "input":  # bỏ qua phần đầu vào được trả lại (ảnh/video mình gửi lên)
+                continue
+            hit = _find_media(v, kind)
+            if hit:
+                return hit
+    elif isinstance(obj, list):
+        for v in obj:
+            hit = _find_media(v, kind)
+            if hit:
+                return hit
+    return None
+
+
+def _brief(obj, limit: int = 400) -> str:
+    """Kết quả API rút gọn để báo lỗi (bỏ chuỗi base64 dài)."""
+    def cut(x):
+        if isinstance(x, dict):
+            return {k: cut(v) for k, v in x.items()}
+        if isinstance(x, list):
+            return [cut(v) for v in x[:5]]
+        return x[:80] + "…" if isinstance(x, str) and len(x) > 120 else x
+    return str(cut(obj))[:limit]
+
+
+class OmniProvider(VideoProvider):
+    """Gemini Omni Flash: model video của Google thay cho Veo 3.1 Preview trên Gemini API (tắt từ 22/10/2026).
+    Clip 3–15 giây, 24 fps, 360p–4K, luôn có tiếng. Nhận ảnh khung hình đầu, hoặc ảnh đầu + ảnh cuối (tối đa 10 giây,
+    như Frames to video của Flow). Gọi qua Interactions API (REST, không cần cài SDK)."""
+    URL = "https://generativelanguage.googleapis.com/v1beta"
+    DEFAULT = "gemini-omni-1.2-flash"
+    PRICE = {"360p": 0.023, "720p": 0.07, "1080p": 0.104, "4k": 0.209}  # USD / giây (bảng giá Google 12/2026)
+    WAIT = 20 * 60
+
+    def _h(self):
+        return {"x-goog-api-key": self.key}
+
+    def test(self):
+        if not self.key:
+            return False, "Chưa nhập API key.", []
+        r = requests.get(f"{self.URL}/models?pageSize=1000", headers=self._h(), timeout=TIMEOUT)
+        ok, msg = auth_check(r)
+        if not ok:
+            return False, msg, []
+        ids = [m["name"].removeprefix("models/") for m in r.json().get("models", []) if "omni" in m.get("name", "")]
+        ids = sorted(dict.fromkeys(ids), key=lambda x: (x != self.DEFAULT, "preview" in x, x))  # bản ổn định lên đầu
+        if not ids:
+            return True, (f"Key hợp lệ. Danh sách model của key chưa thấy Omni; app vẫn gọi {self.DEFAULT} "
+                          "(cần bật thanh toán: gói miễn phí không dùng được Omni)."), [self.DEFAULT]
+        return True, msg, ids
+
+    def schema(self, model):
+        return {"duration": {"type": "integer", "minimum": 3, "maximum": 15},
+                "aspect_ratio": {"enum": ["16:9", "9:16"]},
+                "resolution": {"enum": ["360p", "720p", "1080p", "4k"]}}
+
+    def default_params(self, model, aspect, seconds):
+        return {"duration": int(min(max(round(seconds), 3), 15)), "aspect_ratio": aspect, "resolution": "720p"}
+
+    def supports_image(self, model):
+        return True
+
+    def supports_end_image(self, model):
+        return True
+
+    def price_hint(self, model):
+        return " · ".join(f"{k} ${v:.3f}/giây" for k, v in self.PRICE.items())
+
+    @staticmethod
+    def _image_part(path: Path) -> dict:
+        return {"type": "image", "mime_type": "image/jpeg", "data": media.data_uri(path, 1920).split(",", 1)[1]}
+
+    def generate(self, model, prompt, params, out, log, image=None, end_image=None, cond_video=None):
+        p = _clean(params)
+        secs = int(min(max(round(float(p.get("duration", 8))), 3), 15))
+        end_image = end_image if image else None  # ảnh cuối chỉ dùng kèm ảnh đầu
+        if end_image:
+            secs = min(secs, 10)  # Omni: ảnh đầu + ảnh cuối tối đa 10 giây
+        text = prompt + " No spoken dialogue, no voice-over."  # lời đọc do app lồng tiếng riêng
+        parts = []
+        if image:
+            parts.append(self._image_part(image))
+            text += " The video starts exactly on the first image"
+        if end_image:
+            parts.append(self._image_part(end_image))
+            text += " and ends exactly on the second image"
+        if image:
+            text += "; keep the same characters, setting and art style."
+        body = {"model": model, "input": [*parts, {"type": "text", "text": text}] if parts else text,
+                "response_format": {"type": "video", "aspect_ratio": p.get("aspect_ratio", "16:9"),
+                                    "resolution": p.get("resolution", "720p"), "duration": f"{secs}s",
+                                    "delivery": "uri"},
+                "store": True}  # file > 4 MB phải nhận qua đường dẫn tải về (cần store)
+        log(f"Đã gửi lên Gemini Omni ({secs}s, {body['response_format']['resolution']}), đang tạo...")
+        t0 = time.time()
+        r = requests.post(f"{self.URL}/interactions", headers=self._h(), json=body, timeout=(30, self.WAIT))
+        if r.status_code >= 400:
+            raise ProviderError(http_error(r))
+        res = r.json()
+        while str(res.get("status") or "completed").lower() in ("in_progress", "queued", "pending", "running") \
+                and res.get("id"):
+            if time.time() - t0 > self.WAIT:
+                raise ProviderError("Quá thời gian chờ Gemini Omni.")
+            time.sleep(POLL_SECONDS)
+            g = requests.get(f"{self.URL}/interactions/{res['id']}", headers=self._h(), timeout=TIMEOUT)
+            if g.status_code >= 400:
+                raise ProviderError(http_error(g))
+            res = g.json()
+            log(f"Gemini Omni: {res.get('status')} ({int(time.time() - t0)}s)")
+        if str(res.get("status") or "").lower() in ("failed", "cancelled", "canceled", "incomplete"):
+            raise ProviderError(f"Gemini Omni {res.get('status')}: {_brief(res.get('error') or res)}")
+        vid = _find_media(res, "video")
+        if not vid:
+            raise ProviderError(f"Gemini Omni không trả video (có thể bị bộ lọc nội dung chặn): {_brief(res)}")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if vid.get("data"):
+            out.write_bytes(base64.b64decode(vid["data"]))
+            return out
+        return self._download(vid["uri"], out, log)
+
+    def _download(self, uri: str, out: Path, log: Log) -> Path:
+        """Video giao qua Files API: chờ file sẵn sàng (ACTIVE) rồi tải về."""
+        m = re.search(r"/files/([^/:?]+)", uri)
+        t0 = time.time()
+        while m:
+            g = requests.get(f"{self.URL}/files/{m.group(1)}", headers=self._h(), timeout=TIMEOUT)
+            state = str(g.json().get("state", "ACTIVE")).upper() if g.status_code < 400 else "ACTIVE"
+            if state == "FAILED":
+                raise ProviderError("Gemini Omni: xử lý file video bị lỗi (FAILED).")
+            if state != "PROCESSING":
+                break
+            if time.time() - t0 > self.WAIT:
+                raise ProviderError("Quá thời gian chờ file video của Gemini Omni.")
+            log("Gemini Omni: đang xử lý file video...")
+            time.sleep(5)
+        return media.download(uri, out, headers=self._h())
 
 
 # ---------------------------------------------------------------- OpenAI Sora
@@ -519,7 +769,7 @@ class SoraProvider(VideoProvider):
     def supports_image(self, model):
         return True
 
-    def generate(self, model, prompt, params, out, log, image=None):
+    def generate(self, model, prompt, params, out, log, image=None, end_image=None, cond_video=None):
         fields: dict = {"model": (None, model), "prompt": (None, prompt)}
         fields.update({k: (None, str(v)) for k, v in _clean(params).items()})
         ref = None
@@ -563,22 +813,44 @@ class WorkerProvider(VideoProvider):
         return ok, msg, info.get("models", [])
 
     def schema(self, model):
-        return {"duration": {"type": "integer", "minimum": 2, "maximum": 6},
+        return {"duration": {"type": "integer", "minimum": 2, "maximum": 5 if "wan" in model else 6},  # Wan: 81 frame/16fps
                 "aspect_ratio": {"enum": ["16:9", "9:16"]},
-                "steps": {"type": "integer", "minimum": 8, "maximum": 60}}
+                "steps": {"type": "integer", "minimum": 2, "maximum": 60}}
 
     def default_params(self, model, aspect, seconds):
-        return {"duration": int(min(max(seconds, 2), 6)), "aspect_ratio": aspect, "steps": 30}
+        # Wan image-to-video (2.2 TI2V 5B, 2.1 I2V 14B) và LTX 0.9.5: 40 bước; bản -fast (LoRA lightx2v) chỉ chạy
+        # đúng 4 bước; còn lại (gồm Wan FLF2V 14B 720P rất nặng): 30 bước
+        if model.endswith("-fast"):
+            steps = 4
+        elif ("wan" in model and "i2v" in model) or "0.9.5" in model:
+            steps = 40
+        else:
+            steps = 30
+        top = self.schema(model)["duration"]["maximum"]
+        p = {"duration": int(min(max(seconds, 2), top)), "aspect_ratio": aspect, "steps": steps}
+        if "ltx" in model:  # LTX đọc 256 token prompt như bản gốc (diffusers mặc định chỉ 128); worker cũ bỏ qua
+            p["max_seq"] = 256
+        return p
 
     def supports_image(self, model):
-        return "i2v" in model
+        return "i2v" in model or "flf2v" in model
 
-    def generate(self, model, prompt, params, out, log, image=None):
+    def supports_end_image(self, model):  # khớp "end_image" trong MODELS của worker
+        return "0.9.5" in model or "flf2v" in model
+
+    def supports_cond_video(self, model):  # khớp "cond_video" trong MODELS của worker
+        return "0.9.5" in model
+
+    def generate(self, model, prompt, params, out, log, image=None, end_image=None, cond_video=None):
         job = {"model": model, "prompt": prompt, "negative_prompt": NEGATIVE, **_clean(params)}
         if image:
-            if "i2v" not in model:
+            if not self.supports_image(model):
                 raise ProviderError("Model này của worker không nhận ảnh. Chọn model có 'i2v'.")
-            job["image_b64"] = base64.b64encode(Path(image).read_bytes()).decode()
+            job["image_b64"] = _b64(image)
+        if end_image and self.supports_end_image(model):
+            job["end_image_b64"] = _b64(end_image)
+        if cond_video and self.supports_cond_video(model):
+            job["cond_video_b64"] = _b64(cond_video)
         data = worker_client.run_job(self._url(), self._token(), job, log)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(data)
@@ -594,7 +866,13 @@ VIDEO_PROVIDERS: list[VideoProvider] = [
     FalProvider("fal", "fal.ai (Kling, Veo, Seedance, Hailuo, Wan, LTX...)",
                 "Một key dùng được hàng chục model video, có cả image-to-video. Danh sách lấy trực tiếp từ fal.ai.",
                 key_env="FAL_KEY", key_link="https://fal.ai/dashboard/keys", settings=[MODEL]),
-    VeoProvider("veo", "Google Veo (Gemini API)", "Cần tài khoản Gemini API đã bật thanh toán.",
+    OmniProvider("omni", "Google Gemini Omni Flash (Gemini API)",
+                 "Model video mới của Google, thay Veo 3.1 Preview trên Gemini API. Clip 3–15 giây có tiếng, nhận ảnh "
+                 "đầu hoặc ảnh đầu + ảnh cuối. Dùng chung GEMINI_API_KEY; cần bật thanh toán (gói miễn phí không dùng "
+                 "được). Giá tham khảo 720p ≈ $0.07/giây.",
+                 key_env="GEMINI_API_KEY", key_link="https://aistudio.google.com/apikey", settings=[MODEL]),
+    VeoProvider("veo", "Google Veo (Gemini API)", "Cần tài khoản Gemini API đã bật thanh toán. Lưu ý: Veo 3.1 Preview "
+                "trên Gemini API đã tắt từ 22/10/2026, Google chuyển sang Gemini Omni Flash.",
                 key_env="GEMINI_API_KEY", key_link="https://aistudio.google.com/apikey", settings=[MODEL]),
     SoraProvider("sora", "OpenAI Sora", "Key API OpenAI (tính phí riêng, không thuộc gói ChatGPT Plus).",
                  key_env="OPENAI_API_KEY", key_link="https://platform.openai.com/api-keys", settings=[MODEL]),

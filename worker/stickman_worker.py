@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Stickman Studio worker: chạy mô hình mở trên GPU NVIDIA (ảnh: FLUX.1-schnell, SDXL; video: LTX-Video, Wan 2.1),
-nhận việc qua HTTP.
+"""Stickman Studio worker: chạy mô hình mở trên GPU NVIDIA (ảnh: FLUX.1-schnell, SDXL; video: LTX-Video, Wan 2.1/2.2),
+nhận việc qua HTTP. Wan 2.2 TI2V 5B chỉ hiện khi GPU ≥ 20 GB (Colab L4, G4, A100, H100); Wan 2.1 14B khi ≥ 38 GB.
+
+Như Google Flow: "Frames to video" (ảnh đầu + ảnh cuối: ltx-video-0.9.5-i2v, wan2.1-flf2v-14b-720p) và "Extend"
+(nối dài từ 17 khung hình cuối của đoạn trước thay vì 1 khung: ltx-video-0.9.5-i2v).
 
 Chạy trên Colab (xem stickman_colab.ipynb) hoặc máy có card NVIDIA:
-    pip install -U torch diffusers transformers accelerate bitsandbytes sentencepiece ftfy imageio imageio-ffmpeg pillow
+    pip install -U torch diffusers transformers accelerate bitsandbytes peft sentencepiece ftfy imageio imageio-ffmpeg pillow
     python stickman_worker.py --port 8000 --token <mật-khẩu-tự-đặt>
 Thử giao thức không cần GPU:
     python stickman_worker.py --dry-run
@@ -11,7 +14,9 @@ Thử giao thức không cần GPU:
 API (header X-Token: <token>):
     GET  /health           → GPU, RAM, danh sách model video ("models") và model ảnh ("image_models"), số việc đang chờ
     POST /jobs             → {"model", "prompt", "negative_prompt"?, "aspect_ratio"?, "duration"?, "steps"?, "seed"?,
-                              "image_b64"?}   (ảnh: image_b64 = ảnh nhân vật tham chiếu; video i2v: ảnh khung hình đầu)
+                              "image_b64"?, "end_image_b64"?, "cond_video_b64"?}
+                             (ảnh: image_b64 = ảnh nhân vật tham chiếu; video i2v: ảnh khung hình đầu;
+                              end_image_b64 = ảnh khung hình cuối; cond_video_b64 = mp4 đoạn trước để nối dài)
     GET  /jobs/<id>        → {"status": queued|running|done|error, "progress", "error", "type"}
     GET  /jobs/<id>/file   → kết quả (ảnh png hoặc video mp4); /jobs/<id>/video là tên cũ, vẫn dùng được
 """
@@ -34,6 +39,8 @@ from pathlib import Path
 
 IP_ADAPTER = {"repo": "h94/IP-Adapter", "subfolder": "sdxl_models", "weight": "ip-adapter_sdxl_vit-h.safetensors",
               "encoder": "models/image_encoder"}
+WAN_I2V_REPO = "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers"
+WAN_FAST_LORA = {"repo": "lightx2v/Wan2.1-Distill-Loras", "file": "wan2.1_i2v_lora_rank64_lightx2v_4step.safetensors"}
 MODELS = {
     # ---- ảnh. FLUX.1-schnell (12B, Apache-2.0) bản 4-bit nf4 không cần đăng nhập HF: hiểu prompt dài (T5, 256 token)
     # nên vẽ đúng hình dáng nhân vật, nhiều nhân vật khác nhau, hành động và bối cảnh tốt hơn SDXL nhiều. 4 bước.
@@ -51,15 +58,52 @@ MODELS = {
     "ltx-video": {"type": "video", "kind": "ltx", "repo": "Lightricks/LTX-Video-0.9.1", "fps": 24, "size": (768, 448),
                   "max_frames": 161, "mult": 8, "steps": 30, "guidance": 3.0,
                   "decode_timestep": 0.03, "decode_noise_scale": 0.025},
+    # LTX-Video 0.9.5 (2B, cùng cỡ 0.9.1 nên vẫn vừa T4), pipeline "condition" nhận nhiều điều kiện cùng lúc như Flow:
+    # ảnh đầu (khung 0) + ảnh cuối (khung cuối) = Frames to video; đoạn video trước (17 khung cuối) = Extend, giữ
+    # được hướng và tốc độ chuyển động thay vì chỉ 1 khung đã nhoè. Text encoder + tokenizer lấy từ repo 0.9.1
+    # (cùng T5-v1.1-XXL) nên không tải thêm. Thông số theo ví dụ của LTX: 40 bước, decode_timestep 0.05.
+    "ltx-video-0.9.5-i2v": {"type": "video", "kind": "ltx-cond", "repo": "Lightricks/LTX-Video-0.9.5", "fps": 24,
+                            "size": (768, 448), "max_frames": 161, "mult": 8, "steps": 40, "guidance": 3.0,
+                            "decode_timestep": 0.05, "decode_noise_scale": 0.025, "end_image": True,
+                            "cond_video": True},
     # Wan 2.1 1.3B: đẹp hơn nhưng chậm hơn. Số frame = 4k+1, tối đa 81 (≈5 giây).
     "wan2.1-t2v-1.3b": {"type": "video", "kind": "wan", "repo": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", "fps": 16,
                         "size": (832, 480), "max_frames": 81, "mult": 4, "steps": 30},
+    # Wan 2.2 TI2V 5B (image-to-video, 720P): repo ~34 GB; transformer bf16 ≈ 10 GB + UMT5-XXL ≈ 11 GB + VAE ≈ 3 GB.
+    # GPU ≥ 40 GB (G4/A100/H100): để hết trên GPU; 20–40 GB (L4): chỉ đưa lên GPU phần đang chạy (chậm hơn).
+    # Không có bộ mã hoá ảnh CLIP: ảnh đầu đi thẳng vào latent (expand_timesteps). VAE mới nén 16×16×4 nên ra thẳng
+    # 1280×704. 24 fps, 121 frame ≈ 5 giây. Thông số theo Wan: guidance 5, flow_shift 5 (có sẵn trong repo), 50 bước.
+    "wan2.2-ti2v-5b": {"type": "video", "kind": "wan-i2v", "repo": "Wan-AI/Wan2.2-TI2V-5B-Diffusers", "fps": 24,
+                       "size": (1280, 704), "max_frames": 121, "mult": 4, "steps": 40, "guidance": 5.0,
+                       "min_vram": 20, "vram_full": 40},
+    # Wan 2.1 image-to-video 14B, 480P: nặng (repo ~90 GB; transformer bf16 ≈ 33 GB + UMT5 ≈ 11 GB), chỉ tải khi chọn.
+    # 16 fps, 81 frame ≈ 5 giây. Thông số theo Wan: 40 bước, guidance 5, flow_shift 3 cho 480P.
+    "wan2.1-i2v-14b-480p": {"type": "video", "kind": "wan-i2v", "repo": WAN_I2V_REPO, "fps": 16, "size": (832, 480),
+                            "max_frames": 81, "mult": 4, "steps": 40, "guidance": 5.0, "flow_shift": 3.0,
+                            "clip_encoder": True, "min_vram": 38, "vram_full": 70},
+    # Bản nhanh: LoRA chưng cất lightx2v (4 bước, không CFG) → ít hơn ~20 lần lượt chạy transformer so với bản trên.
+    "wan2.1-i2v-14b-480p-fast": {"type": "video", "kind": "wan-i2v", "repo": WAN_I2V_REPO, "fps": 16,
+                                 "size": (832, 480), "max_frames": 81, "mult": 4, "steps": 4, "guidance": 1.0,
+                                 "flow_shift": 5.0, "clip_encoder": True, "min_vram": 38, "vram_full": 70,
+                                 "lora": WAN_FAST_LORA},
+    # Wan 2.1 FLF2V 14B 720P: bản Wan học riêng cho ảnh đầu + ảnh cuối (Frames to video). Nặng như bản I2V 14B
+    # (chỉ tải khi chọn), 1280×720, 16 fps, 81 frame ≈ 5 giây; chậm: 30 bước mặc định, guidance 5.5 theo diffusers.
+    "wan2.1-flf2v-14b-720p": {"type": "video", "kind": "wan-i2v", "repo": "Wan-AI/Wan2.1-FLF2V-14B-720P-diffusers",
+                              "fps": 16, "size": (1280, 720), "max_frames": 81, "mult": 4, "steps": 30,
+                              "guidance": 5.5, "clip_encoder": True, "min_vram": 38, "vram_full": 70,
+                              "end_image": True},
 }
+COND_FRAMES = 17  # số khung cuối của đoạn trước dùng để nối dài (LTX cần 8k+1 khung)
 IMAGE_NEGATIVE = ("text, letters, words, watermark, signature, caption, speech bubble, blurry, lowres, jpeg artifacts, "
                   "deformed, extra limbs, extra heads, photo, photorealistic, 3d render")
 EXT = {"image": ".png", "video": ".mp4"}
 DTYPES = {"fp16": "float16", "bf16": "bfloat16", "fp32": "float32"}
 LTX_NEGATIVE = "worst quality, inconsistent motion, blurry, jittery, distorted, deformed, morphing, static, frozen"
+# prompt loại trừ của Wan (bản dịch từ repo Wan), bỏ "style, paintings" để không chống lại nét hoạt hình của ảnh đầu
+WAN_NEGATIVE = ("bright tones, overexposed, static, blurred details, subtitles, overall gray, worst quality, low quality, "
+                "JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, "
+                "deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, "
+                "many people in the background, walking backwards")
 SHARED_T5 = {"repo": "Lightricks/LTX-Video-0.9.1", "subfolder": "text_encoder"}  # T5-v1.1-XXL cho cả FLUX lẫn LTX
 
 JOBS: dict[str, dict] = {}
@@ -165,7 +209,6 @@ class Engine:
         return pipe
 
     def _load_image(self, cfg, progress):
-        import torch
         from diffusers import AutoencoderKL, StableDiffusionXLPipeline
         device, dtype = self.device_dtype(self.prefer)
         kw = {}
@@ -186,26 +229,73 @@ class Engine:
         pipe.set_progress_bar_config(disable=True)
         return pipe
 
+    def _load_wan_i2v(self, cfg, progress):
+        """Wan image-to-video (2.2 TI2V 5B, 2.1 I2V 14B). VAE (và bộ mã hoá ảnh CLIP của bản 14B) chạy fp32 theo
+        hướng dẫn của Wan/diffusers, còn lại bf16. GPU ≥ vram_full: để hết trên GPU; nhỏ hơn: chỉ đưa lên GPU phần
+        đang chạy (cần RAM nhiều, chậm hơn)."""
+        import torch
+        from diffusers import AutoencoderKLWan, UniPCMultistepScheduler, WanImageToVideoPipeline
+        device, dtype = self.device_dtype(self.prefer)
+        _, vram = self.gpu_info()
+        repo = cfg["repo"]
+        name = repo.split("/")[-1].removesuffix("-Diffusers")
+        if device != "cuda" or vram < cfg["min_vram"]:
+            raise RuntimeError(f"{name} cần GPU ≥ {cfg['min_vram']} GB VRAM; máy này có {vram} GB. "
+                               "Trên T4 hãy dùng ltx-video-i2v.")
+        self.drop_t5()  # Wan dùng UMT5 riêng
+        progress(f"nạp {name} (lần đầu phải tải model về; mỗi lần nạp đổi trọng số sang bf16, vài phút)")
+        kw = {"vae": AutoencoderKLWan.from_pretrained(repo, subfolder="vae", torch_dtype=torch.float32)}
+        if cfg.get("clip_encoder"):  # chỉ Wan 2.1 I2V dùng CLIP; Wan 2.2 TI2V đưa ảnh đầu thẳng vào latent
+            from transformers import CLIPVisionModel
+            kw["image_encoder"] = CLIPVisionModel.from_pretrained(repo, subfolder="image_encoder",
+                                                                  torch_dtype=torch.float32)
+        pipe = WanImageToVideoPipeline.from_pretrained(repo, torch_dtype=dtype, **kw)
+        if cfg.get("flow_shift"):  # không ghi thì dùng flow_shift có sẵn trong repo
+            pipe.scheduler = UniPCMultistepScheduler.from_config(pipe.scheduler.config, flow_shift=cfg["flow_shift"])
+        full = vram >= cfg["vram_full"]
+        if full:
+            pipe.to(device)  # trước khi nạp LoRA: gộp LoRA trên GPU nhanh hơn trên CPU
+        lora = cfg.get("lora")
+        if lora:
+            progress("nạp LoRA tăng tốc lightx2v (4 bước)")
+            pipe.load_lora_weights(lora["repo"], weight_name=lora["file"], adapter_name="fast")
+            pipe.set_adapters(["fast"], adapter_weights=[float(lora.get("scale", 1.0))])
+            pipe.fuse_lora()  # gộp hẳn vào trọng số: mỗi bước không phải tính thêm LoRA
+            pipe.unload_lora_weights()
+        if not full:
+            pipe.enable_model_cpu_offload()
+            try:
+                pipe.vae.enable_tiling()  # giải mã 121 frame 720P từng mảnh cho vừa GPU 24 GB
+            except Exception:
+                pass
+        pipe.set_progress_bar_config(disable=True)
+        return pipe
+
     def _load_video(self, cfg, progress):
         import torch
         device, dtype = self.device_dtype(self.prefer)
         kind = cfg["kind"]
+        if kind == "wan-i2v":
+            return self._load_wan_i2v(cfg, progress)
         if kind == "wan":
             from diffusers import AutoencoderKLWan, WanPipeline as Pipe
             from transformers import UMT5EncoderModel as TextEncoder
         else:
-            from diffusers import LTXImageToVideoPipeline, LTXPipeline
+            from diffusers import LTXConditionPipeline, LTXImageToVideoPipeline, LTXPipeline
             from transformers import T5EncoderModel as TextEncoder
-            Pipe = LTXImageToVideoPipeline if kind == "ltx-i2v" else LTXPipeline
+            Pipe = {"ltx-i2v": LTXImageToVideoPipeline, "ltx-cond": LTXConditionPipeline}.get(kind, LTXPipeline)
         kw = {}
         if kind == "wan":
             kw["vae"] = AutoencoderKLWan.from_pretrained(cfg["repo"], subfolder="vae", torch_dtype=torch.float32)
-        else:
-            kw["tokenizer"] = _t5_tokenizer(cfg["repo"], progress)
+        else:  # mọi bản LTX dùng cùng T5-v1.1-XXL: lấy tokenizer/text encoder từ một repo, khỏi tải lại
+            kw["tokenizer"] = _t5_tokenizer(SHARED_T5["repo"], progress)
         lowmem = device == "cuda" and self.lowmem()
         if lowmem and kind != "wan":
             # Text encoder (T5-XXL ~9.5 GB) là phần nặng nhất: dùng bản 4-bit dùng chung đã nằm trên GPU.
             kw["text_encoder"] = self.shared_t5(progress)
+        elif kind == "ltx-cond":  # repo 0.9.5 kèm T5 riêng (giống hệt bản của 0.9.1) → dùng bản đã tải
+            kw["text_encoder"] = TextEncoder.from_pretrained(SHARED_T5["repo"], subfolder=SHARED_T5["subfolder"],
+                                                             torch_dtype=dtype)
         elif lowmem:
             from transformers import BitsAndBytesConfig
             progress("nạp text encoder 4-bit lên GPU (chế độ tiết kiệm RAM)")
@@ -252,8 +342,13 @@ class Engine:
             seconds = float(job.get("duration", 5))
             mult, fps = cfg["mult"], cfg["fps"]
             frames = min(cfg["max_frames"], mult * max(1, round(fps * seconds / mult)) + 1)
+            extend = bool(cfg.get("cond_video") and job.get("cond_video_b64"))
+            if extend:
+                # nối dài: video ra gồm cả 17 khung điều kiện ở đầu (sẽ bỏ bớt) → tạo thêm cho đủ thời lượng mới
+                frames = min(cfg["max_frames"], frames + COND_FRAMES - 1)
             if self.dry_run:
-                return self._dry_video(job, out, w, h, frames, fps, progress)
+                drop = COND_FRAMES - 1 if extend else 0
+                return self._dry_video(job, out, w, h, frames - drop, fps, progress)
 
             def work(prefer):
                 return self._run_video(job, cfg, out, w, h, frames, fps, steps, progress, prefer)
@@ -273,13 +368,18 @@ class Engine:
         self.load(job["model"], progress, prefer)
         from diffusers.utils import export_to_video
         negative = job.get("negative_prompt", "")
-        if cfg["kind"].startswith("ltx"):  # prompt loại trừ LTX khuyên dùng: chống rung, chống biến dạng
-            negative = ", ".join(x for x in (LTX_NEGATIVE, negative) if x)
+        model_negative = LTX_NEGATIVE if cfg["kind"].startswith("ltx") else WAN_NEGATIVE if cfg["kind"] == "wan-i2v" else ""
+        if model_negative:  # prompt loại trừ model khuyên dùng: chống rung, chống biến dạng
+            negative = ", ".join(x for x in (model_negative, negative) if x)
         kwargs = dict(prompt=job["prompt"], negative_prompt=negative, width=w, height=h,
                       num_frames=frames, num_inference_steps=steps)
         guidance = job.get("guidance") or cfg.get("guidance") or (5.0 if cfg["kind"] == "wan" else None)
         if guidance:
             kwargs["guidance_scale"] = float(guidance)
+        # số token prompt LTX đọc: diffusers mặc định 128, bản gốc của LTX dùng 256 → app gửi max_seq (64..512)
+        max_seq = max(64, min(512, int(job.get("max_seq") or (256 if cfg["kind"] == "ltx-cond" else 128))))
+        if cfg["kind"].startswith("ltx"):
+            kwargs["max_sequence_length"] = max_seq
         if self.t5 is not None and getattr(self.pipe, "text_encoder", None) is self.t5:
             # T5 dùng chung chạy fp32; pipeline LTX sẽ đưa thẳng kết quả fp32 vào transformer fp16 → tự mã hoá
             # prompt trước rồi ép về kiểu số của transformer.
@@ -288,7 +388,7 @@ class Engine:
             with torch.no_grad():
                 pe, pm, ne, nm = self.pipe.encode_prompt(
                     prompt=kwargs.pop("prompt"), negative_prompt=kwargs.pop("negative_prompt"),
-                    do_classifier_free_guidance=cfg_on, max_sequence_length=128,
+                    do_classifier_free_guidance=cfg_on, max_sequence_length=kwargs.pop("max_sequence_length", 128),
                     device=self.pipe._execution_device, dtype=self.device_dtype(self.prefer)[1])
             _check_finite(pe)
             kwargs.update(prompt_embeds=pe, prompt_attention_mask=pm)
@@ -298,15 +398,47 @@ class Engine:
             kwargs.update(decode_timestep=cfg["decode_timestep"], decode_noise_scale=cfg["decode_noise_scale"])
         if cfg["kind"].startswith("ltx"):
             kwargs["frame_rate"] = fps  # LTX dùng fps để tính nhịp chuyển động (mặc định 25, ta xuất 24)
-        if cfg["kind"] == "ltx-i2v":
+        drop = 0
+        if cfg["kind"] == "ltx-cond":
+            kwargs["conditions"], drop = self._ltx_conditions(job, w, h, frames)
+        elif cfg["kind"] in ("ltx-i2v", "wan-i2v"):
             from PIL import ImageOps
             kwargs["image"] = ImageOps.fit(_image(job["image_b64"]), (w, h))
+            if cfg.get("end_image") and job.get("end_image_b64"):  # Wan FLF2V: ảnh khung hình cuối
+                kwargs["last_image"] = ImageOps.fit(_image(job["end_image_b64"]), (w, h))
         if job.get("seed") is not None:
             kwargs["generator"] = self._generator(job["seed"])
         result = self.pipe(**kwargs, callback_on_step_end=_step_cb(progress, steps))
         video = result.frames[0]
         _check_frames(video, self.device_dtype(self.prefer)[1])
-        export_to_video(video, str(out), fps=fps)
+        if drop:  # bỏ các khung điều kiện lặp lại đoạn trước, chỉ giữ khung cuối của nó làm khung nối
+            video = video[drop:]
+        # Mặc định quality=5 (≈ crf 25): chỗ chuyển động bị nhoè khối, mà clip còn bị nén lại 2–3 lần nữa ở app
+        # (nối đoạn, xuất 1080p/4K) → ghi gần như không mất (quality 8 ≈ crf 10).
+        try:
+            export_to_video(video, str(out), fps=fps, quality=8)
+        except TypeError:  # diffusers cũ không có tham số quality
+            export_to_video(video, str(out), fps=fps)
+
+    @staticmethod
+    def _ltx_conditions(job, w, h, frames):
+        """Điều kiện cho LTX 0.9.5 (như Flow): đoạn trước (Extend) hoặc ảnh đầu ở khung 0, ảnh cuối ở khung cuối.
+        Trả về (danh sách điều kiện, số khung đầu phải bỏ khỏi video ra)."""
+        from diffusers.pipelines.ltx.pipeline_ltx_condition import LTXVideoCondition
+        from PIL import ImageOps
+        conds, drop = [], 0
+        if job.get("cond_video_b64"):
+            clip = _tail_frames(job["cond_video_b64"], COND_FRAMES, (w, h))
+            n = (min(len(clip), frames) - 1) // 8 * 8 + 1  # LTX cần 8k+1 khung
+            clip = clip[-n:]
+            conds.append(LTXVideoCondition(video=clip, frame_index=0))
+            drop = len(clip) - 1
+        elif job.get("image_b64"):
+            conds.append(LTXVideoCondition(image=ImageOps.fit(_image(job["image_b64"]), (w, h)), frame_index=0))
+        if job.get("end_image_b64"):
+            conds.append(LTXVideoCondition(image=ImageOps.fit(_image(job["end_image_b64"]), (w, h)),
+                                           frame_index=frames - 1))
+        return conds, drop
 
     def _generator(self, seed):
         import torch
@@ -446,6 +578,31 @@ def _image(b64: str):
     return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
 
 
+def _tail_frames(b64: str, n: int, size: tuple[int, int]) -> list:
+    """n khung hình cuối của một clip mp4 (base64), cắt vừa khung size."""
+    import collections
+    import os
+    import tempfile
+
+    import imageio_ffmpeg
+    from PIL import Image, ImageOps
+    fd, path = tempfile.mkstemp(suffix=".mp4")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(base64.b64decode(b64))
+        gen = imageio_ffmpeg.read_frames(path)
+        try:
+            vw, vh = next(gen)["size"]
+            keep = collections.deque(gen, maxlen=n)
+        finally:
+            gen.close()
+    finally:
+        os.unlink(path)
+    if not keep:
+        raise RuntimeError("Không đọc được khung hình nào từ đoạn video trước (cond_video_b64).")
+    return [ImageOps.fit(Image.frombytes("RGB", (vw, vh), raw), size) for raw in keep]
+
+
 T5_TOKENIZER_FALLBACK = "google-t5/t5-base"  # cùng bộ từ vựng SentencePiece với T5-v1.1-XXL, có sẵn tokenizer.json
 
 
@@ -523,9 +680,6 @@ class BlankOutput(RuntimeError):
     pass
 
 
-BlankVideo = BlankOutput  # tên cũ
-
-
 def _torch_dtype(name: str):
     import torch
     return getattr(torch, DTYPES[name])
@@ -538,6 +692,12 @@ def _check_finite(embeds) -> None:
 
 
 def _flat(arr) -> bool:
+    """Ảnh/khung hình toàn một màu hoặc có NaN. LTX/FLUX trả ảnh PIL (0–255); Wan trả mảng số thực 0–1 → đổi về 0–255."""
+    import numpy as np
+    if not np.isfinite(arr).all():
+        return True
+    if arr.size and float(arr.max()) <= 1.0:
+        arr = arr * 255.0
     return float(arr.std()) < 2.0
 
 
@@ -590,7 +750,8 @@ def process_loop(engine: Engine, workdir: Path):
                 msg = "GPU hết bộ nhớ (out of memory). Giảm thời lượng/độ phân giải hoặc dùng GPU lớn hơn. " + msg
             job.update(status="error", error=msg[:1000])
         finally:
-            job["request"].pop("image_b64", None)
+            for k in ("image_b64", "end_image_b64", "cond_video_b64"):  # ảnh/clip gửi kèm: giải phóng RAM
+                job["request"].pop(k, None)
             STATE["current"] = None
 
 
@@ -622,12 +783,18 @@ def make_handler(engine: Engine, token: str):
                 gpu, vram = engine.gpu_info()
                 return self._send(200, {
                     "ok": True, "gpu": gpu, "vram_gb": vram, "ram_gb": ram_gb(),
-                    "models": [k for k, v in MODELS.items() if v["type"] == "video"],
+                    # model quá nặng cho GPU này (vd Wan 14B trên T4) thì không liệt kê
+                    "models": [k for k, v in MODELS.items() if v["type"] == "video"
+                               and (engine.dry_run or vram >= v.get("min_vram", 0))],
                     "image_models": [k for k, v in MODELS.items() if v["type"] == "image"],
+                    # model nào nhận ảnh cuối (Frames to video) / nối dài từ đoạn video trước (Extend)
+                    "caps": {k: {"end_image": bool(v.get("end_image")), "cond_video": bool(v.get("cond_video"))}
+                             for k, v in MODELS.items() if v["type"] == "video"},
                     "queue": Q.qsize(), "busy": STATE["current"], "loaded": engine.name,
                     "progress": JOBS.get(STATE["current"] or "", {}).get("progress"),
-                    "dry_run": engine.dry_run, "version": 4,
-                    "features": ["ref_mode", "dtype", "guidance", "flux", "shared_t5"]})
+                    "dry_run": engine.dry_run, "version": 7,
+                    "features": ["ref_mode", "dtype", "guidance", "flux", "shared_t5", "wan_i2v", "ltx_cond",
+                                 "end_image", "cond_video", "max_seq"]})
             if len(parts) >= 2 and parts[0] == "jobs" and parts[1] in JOBS:
                 job = JOBS[parts[1]]
                 if len(parts) == 3 and parts[2] in ("file", "video"):
@@ -651,7 +818,7 @@ def make_handler(engine: Engine, token: str):
                 return self._send(400, {"error": "invalid json"})
             if req.get("model") not in MODELS:
                 return self._send(400, {"error": f"model phải là một trong {list(MODELS)}"})
-            if MODELS[req["model"]]["kind"] == "ltx-i2v" and not req.get("image_b64"):
+            if MODELS[req["model"]]["kind"] in ("ltx-i2v", "wan-i2v") and not req.get("image_b64"):
                 return self._send(400, {"error": "model i2v cần image_b64"})
             if not str(req.get("prompt", "")).strip():
                 return self._send(400, {"error": "thiếu prompt"})

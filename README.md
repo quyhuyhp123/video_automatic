@@ -2,6 +2,8 @@
 
 Từ một chủ đề, app viết kịch bản bằng AI, tạo video cho từng cảnh theo phong cách ngẫu nhiên (người que, 2D hoặc 3D), lồng tiếng và phụ đề nhiều ngôn ngữ, rồi ghép thành MP4. Mỗi ngôn ngữ ra một file video và một file phụ đề riêng.
 
+📖 **Làm video lần đầu?** Đọc [HUONG_DAN_LAM_VIDEO.md](HUONG_DAN_LAM_VIDEO.md): hướng dẫn từng bước từ lúc mở app tới lúc có file MP4.
+
 ## Chạy app
 
 Bấm đúp **`VideoAuto.vbs`**. App chạy ngầm, không hiện cửa sổ đen, và trình duyệt tự mở http://localhost:8501 khi app sẵn sàng (khoảng 5–10 giây).
@@ -17,10 +19,10 @@ Lần chạy đầu tiên (chưa có thư mục `.venv`), cả hai cách đều 
 | Tab | Việc cần làm |
 |---|---|
 | ⚙️ **Kết nối** | Nhập API key và bấm **Kết nối**. Kết nối được thì hiện 🟢 *Connect success*, không được thì hiện 🔴 *Not connected* kèm lý do. |
-| 1️⃣ **Kịch bản** | Nhập chủ đề (hoặc chỉ đưa tài liệu tham khảo), chọn phong cách (🎲 ngẫu nhiên, hoặc chọn một kiểu cụ thể), khung hình, độ dài và mô hình AI, rồi bấm **Viết kịch bản**. Sửa kịch bản trong bảng rồi bấm **Lưu**. |
-| 2️⃣ **Tạo video** | Chọn nguồn tạo video. Nếu dùng ảnh: tạo **ảnh nhân vật**, rồi **ảnh khung hình** cho từng cảnh. Bấm **Tạo video**. Cảnh nào chưa ưng thì bấm **🔁 Ảnh** hoặc **🔁 Video** ở cảnh đó. |
-| 3️⃣ **Giọng đọc & ngôn ngữ** | Chọn các ngôn ngữ cần xuất (Việt, Anh, Trung, Nhật, Hàn… 16 thứ tiếng), chọn **👩 Nữ / 👨 Nam** và giọng cho từng ngôn ngữ, bấm **Nghe thử**. Bấm **Dịch** để AI dịch lời thoại, sửa lại nếu cần. |
-| 4️⃣ **Xuất video** | Bật hoặc tắt **lồng tiếng**, chọn kiểu **phụ đề** và **ngôn ngữ phụ đề**, chọn **độ phân giải** (720p → 4K) và cách **tăng độ nét**, chọn **nhạc nền**, rồi bấm **Xuất video**. |
+| 1️⃣ **Kịch bản** | Nhập chủ đề (hoặc chỉ đưa tài liệu tham khảo), chọn phong cách (🎲 ngẫu nhiên, hoặc chọn một kiểu cụ thể), khung hình, độ dài cảnh, **độ dài mỗi shot** và mô hình AI, rồi bấm **Viết kịch bản**. Sửa kịch bản trong bảng (mỗi cột *Shot* là một góc máy) rồi bấm **Lưu**. |
+| 2️⃣ **Tạo video** | Chọn nguồn tạo video. Nếu dùng ảnh: chọn nhân vật (**📚 ảnh nhân vật từ tài liệu** hoặc ảnh riêng của dự án), rồi tạo **ảnh khung hình** cho từng shot (và ảnh cuối nếu bật **🎯 Ảnh đầu + ảnh cuối**). Bấm **Tạo video**. Cảnh nào chưa ưng thì bấm **🔁 Ảnh** hoặc **🔁 Video** ở cảnh đó. |
+| 3️⃣ **Lồng tiếng, nhạc & phụ đề** | Bật/tắt **🎙️ Lồng tiếng** và **💬 Phụ đề**; chọn **🎵 Nhạc nền & tiếng động**: 🤖 Tự động (theo skill) / 🔇 Không có / ⚙️ Thiết đặt. Bật lồng tiếng hoặc phụ đề thì mới hiện các mục: chọn ngôn ngữ (16 thứ tiếng), **👩 Nữ / 👨 Nam** và giọng (chỉ khi lồng tiếng), bấm **Dịch** để AI dịch lời thoại. |
+| 4️⃣ **Xuất video** | Chọn kiểu **phụ đề** (nếu bật), **độ phân giải** (720p → 4K) và cách **tăng độ nét**, rồi bấm **Xuất video**. Âm thanh dùng đúng lựa chọn ở tab 3️⃣ (có một dòng tóm tắt). |
 
 Muốn thử hết quy trình mà không tốn tiền: nguồn video **Ảnh tĩnh + zoom/lia máy**, nguồn ảnh **Demo**, giọng **Edge TTS** hoặc **Piper**. Ảnh demo chỉ là người que kèm chữ mô tả, nên video chưa đẹp, nhưng mọi bước đều chạy thật.
 
@@ -43,51 +45,85 @@ Muốn thử hết quy trình mà không tốn tiền: nguồn video **Ảnh tĩ
 
 Thay vì tự mô tả phong cách, bạn đưa mẫu cho AI xem:
 
-1. Mở **➕ Thêm tài liệu tham khảo mới**. Dán link TikTok / YouTube (mỗi dòng một link), hoặc dán thẳng đường dẫn file/thư mục trên máy (vd `C:\...\video_mau`: app lấy mọi video, ảnh, tài liệu trong thư mục), và/hoặc chọn file: video, ghi âm, ảnh, PDF, Word, văn bản. AI ghi lại cả nhân vật chính lẫn các nhân vật phụ hay xuất hiện (vd sếp ngựa) để kịch bản mô tả họ giống video mẫu.
-2. Ghi thêm điều bạn muốn học theo nếu cần, ví dụ *cách mở đầu, nét vẽ như video thứ 2*.
-3. Bấm **🔍 Cho AI xem & phân tích**. App tải video, lấy 6 khung hình mỗi video, lấy phụ đề hoặc nghe lời nói (chạy trên máy, lần đầu tải model ~480 MB vào `models/whisper/`), đọc tài liệu. Mô hình AI đã chọn xem ảnh và chữ, rồi viết ra:
+1. Mở **➕ Thêm tài liệu tham khảo mới**. Dán link TikTok / YouTube (mỗi dòng một link), hoặc dán thẳng đường dẫn file/thư mục trên máy (vd `C:\...\video_mau`: app lấy mọi video, ảnh, tài liệu trong thư mục), và/hoặc chọn file: video, ghi âm, ảnh, PDF, Word, văn bản.
+2. Ghi thêm điều bạn muốn học theo nếu cần, ví dụ *giữ đúng mèo béo và sếp ngựa, nét vẽ như video thứ 2*.
+3. Bấm **🔍 Cho AI xem & phân tích**. App tải video, lấy **12 khung hình mỗi video ở giữa từng cảnh quay** (dò điểm chuyển cảnh), giữ một **bản sao gọn** của video (≤ 960px, ≤ 5 phút), lấy phụ đề hoặc nghe lời nói (chạy trên máy, lần đầu tải model ~480 MB vào `models/whisper/`), đọc tài liệu. Rồi AI viết ra:
    - cách viết kịch bản (mở đầu, nhịp, giọng kể…) và nội dung đáng dùng;
-   - mô tả phong cách hình ảnh và nhân vật, cùng tối đa 3 ảnh mẫu phong cách.
-4. Phong cách tự chuyển sang **📚 Theo tài liệu tham khảo / skill**. Bấm **✍️ Viết kịch bản**; ô chủ đề có thể để trống.
-5. Ở tab 2️⃣, ảnh mẫu phong cách được gửi kèm khi vẽ ảnh nhân vật và ảnh khung hình (ô **Gửi kèm ảnh mẫu phong cách**).
+   - mô tả phong cách hình ảnh, tối đa 3 ảnh mẫu phong cách;
+   - **🎭 dàn nhân vật**: tên, ngoại hình, giọng, và **ảnh thật của từng nhân vật** cắt từ khung hình gốc (AI khoanh vùng nhân vật trên khung hình rõ nhất);
+   - **🔊 thư viện âm thanh** (chỉ khi mô hình nghe được video, xem bảng dưới): tiếng động (nổ, tiền rơi, va đập…), giọng nhân vật lúc giận / khóc / cười…, đoạn nhạc nền, mỗi tiếng cắt đúng đoạn trong video gốc; kèm mô tả nhạc nền và cách video mẫu dùng âm thanh.
+4. Phong cách tự chuyển sang **📚 Theo tài liệu tham khảo / skill**. Bấm **✍️ Viết kịch bản**; ô chủ đề có thể để trống. AI dùng đúng tên nhân vật, ghi **nhân vật nào có trong từng shot** và **tiếng nào phát ở giây nào của shot** (cột *nhân vật* và *🔊* trong bảng, sửa được).
+5. Tab 2️⃣: mỗi shot gửi kèm **ảnh thật của đúng những nhân vật có trong shot** (tối đa 4) cho mô hình vẽ ảnh, prompt ghi rõ ảnh thứ mấy là ai. AI kiểm tra ảnh so từng nhân vật với ảnh thật của nó. Lúc xuất video, tiếng động được trộn đúng giây (bật/tắt ở tab 3️⃣).
 
-**Lưu thành skill:** đặt tên rồi bấm **🧠 Tạo skill**. Skill lưu trong `skills/<tên>/` gồm chữ đã trích, khung hình và kết quả phân tích, không lưu video gốc. Lần sau, ở dự án bất kỳ, chỉ cần chọn skill trong ô **Đang dùng**, không phải dán lại link hay chọn lại file. Sửa kết quả phân tích trong **🔎 Xem & sửa kết quả AI phân tích**.
+| Mô hình AI ở bước 1 | Xem | Ảnh nhân vật | Thư viện âm thanh |
+|---|---|---|---|
+| **Antigravity CLI** (khuyên dùng, theo gói, không tốn tiền) | **Xem & nghe nguyên video** + khung hình | ✅ | ✅ |
+| Claude Code CLI, Codex CLI, Gemini CLI, API key Claude / OpenAI / Gemini | Ảnh ghép đánh số các khung hình | ✅ | ❌ (không nghe được tiếng) |
+| CLI tuỳ chỉnh | Chỉ chữ | ❌ | ❌ |
+
+**Sửa nhân vật** (mục **🎭 Sửa nhân vật**): đổi tên, ngoại hình, nhân vật chính; chọn khung hình khác và kéo vùng cắt; tải ảnh của bạn thay vào; thêm / xoá nhân vật. **🔎 Tìm lại nhân vật** cho AI làm lại từ đầu. Tài liệu phân tích bằng bản cũ (chưa có ảnh nhân vật) bấm **🔎 Tìm nhân vật** là có.
+
+**✨ Vẽ lại ảnh sạch, nền trơn** (cũng trong **🎭 Sửa nhân vật**): ảnh cắt từ video hay dính nhân vật khác, chữ, nền rối. Bấm **✨ Vẽ lại <tên>** hoặc **✨ Vẽ lại sạch tất cả**: AI (Antigravity, Codex, Gemini, fal.ai /edit hoặc OpenAI) vẽ lại đúng nhân vật đó theo ảnh cắt, đứng một mình, toàn thân, nền xám trơn, không chữ. Ảnh sạch thay cho ảnh cắt khi vẽ từng shot (kết quả giống nhân vật hơn). Ảnh cắt gốc vẫn được giữ: bấm **↩️ Dùng lại ảnh cắt từ video** để quay lại. Vẽ lại lần nữa luôn vẽ theo ảnh cắt gốc.
+
+**Thư viện âm thanh** (mục **🔊 Thư viện âm thanh từ video gốc**): nghe thử, xoá, **✂️ tự cắt thêm** một đoạn (chọn nguồn, từ giây – đến giây), **🎧 Nghe lại & cắt lại** bằng Antigravity. ⚠️ Âm thanh và nhạc cắt từ video của người khác: chỉ dùng khi bạn có quyền.
+
+**Lưu thành skill:** đặt tên rồi bấm **🧠 Tạo skill**. Skill lưu trong `skills/<tên>/` gồm chữ đã trích, khung hình, **ảnh nhân vật**, **thư viện âm thanh**, bản sao gọn của video và kết quả phân tích. Lần sau, ở dự án bất kỳ, chỉ cần chọn skill trong ô **Đang dùng**: nhân vật, phong cách, âm thanh giữ nguyên như video gốc, không phải dán lại link. Sửa kết quả phân tích trong **🔎 Xem & sửa kết quả AI phân tích**.
+
+**📥 Thêm skill có sẵn** (ngay dưới phần tài liệu tham khảo): mang skill từ máy khác sang (vd máy công ty → máy nhà). Bấm **📁 Chọn thư mục…** rồi chọn thư mục của skill (có file `skill.json`), thư mục chứa nhiều skill, hoặc dán đường dẫn file `.zip` của chúng → **📥 Thêm skill**. Trùng tên thì thêm bản mới có hậu tố `-2` (hoặc tích ô ghi đè). Thêm đúng một skill thì dự án dùng luôn skill đó. Muốn chép đi: **📂 Mở thư mục skills** rồi copy thư mục skill (hoặc nén zip).
 
 Ghi chú:
 - Link YouTube cần Node.js hoặc Deno trên máy (app tự tìm).
-- AI xem được ảnh khi dùng Claude Code CLI, Codex CLI, Gemini CLI, Antigravity CLI, hoặc API key Claude / OpenAI / Gemini. CLI tuỳ chỉnh chỉ nhận chữ.
 - Video riêng tư hoặc cần đăng nhập không tải được. Khi đó app chỉ lấy được tiêu đề và mô tả, nếu có.
+- Antigravity xem 3 video TikTok mất khoảng 2–4 phút (tính vào hạn mức của tài khoản).
 
 ## Video AI chuyển động thật: clip nhỏ 2–10 giây rồi ghép lại
 
 App làm video giống cách làm trên Gemini: mỗi cảnh là **1 clip AI ngắn** (nhân vật cử động, có thể có tiếng), sau đó ghép tất cả thành 1 video lớn. Ví dụ: 3 clip × 10 giây = video 30 giây.
 
 - **Độ dài mỗi clip nhỏ** (tab 1️⃣): chọn 2, 3, 4, 5, 6, 7, 8, 9 hoặc 10 giây. Số cảnh = tổng thời lượng ÷ độ dài clip.
-- **Model không tạo đủ dài trong 1 lần**: app tạo đoạn đầu, lấy **khung hình cuối** làm ảnh bắt đầu cho đoạn tiếp theo, rồi nối lại và cắt đúng độ dài. Ví dụ clip 10 giây: Colab tạo 6s + 4s, Veo tạo 8s + 4s. Tab 2️⃣ hiện rõ mỗi cảnh sẽ được tạo thành mấy đoạn.
+- **Chia cảnh thành shot** (như Google Flow, xem phần bên dưới): nên dùng thay cho việc kéo dài một clip.
+- **Shot dài hơn mức model tạo được trong 1 lần**: app nối dài. Model `ltx-video-0.9.5-i2v` nối từ **17 khung cuối** của đoạn trước (giữ hướng và tốc độ chuyển động); model khác nối từ **khung hình cuối** (dễ nhoè dần, lộ chỗ nối). Ví dụ shot 10 giây: Colab tạo 6s + 4s, Veo tạo 8s + 4s. Tab 2️⃣ hiện rõ mỗi cảnh sẽ được tạo thành mấy đoạn.
 - **Model dài hơn mức cần**: app cắt còn đúng độ dài đã chọn (ví dụ Veo chỉ có 4/6/8s, chọn 5s thì tạo 6s rồi cắt còn 5s).
-- **Tiếng trong clip**: với model tự tạo tiếng (Veo 3, Sora 2, các model fal.ai có `generate_audio`), app gửi kèm cột **Âm thanh (EN)** của kịch bản (tiếng động, không khí) và tự bật **🔈 Giữ âm thanh gốc của clip** ở bước xuất.
+- **Tiếng trong clip**: với model tự tạo tiếng (Gemini Omni, Veo 3, Sora 2, các model fal.ai có `generate_audio`), app gửi kèm cột **Âm thanh (EN)** của kịch bản (tiếng động, không khí) và tự giữ tiếng gốc của clip (100%) khi trộn âm thanh.
 - Nguồn **Ảnh tĩnh + zoom/lia máy** *không phải* video AI: ảnh đứng yên, chỉ zoom/lia. Chỉ dùng khi muốn rẻ nhất.
 
 | Nguồn | Chuyển động | Tiếng | Chi phí |
 |---|---|---|---|
-| Google Veo (Gemini API) | Đẹp nhất, giống video Gemini | Có (Veo 3) | Trả phí theo giây |
+| Google Gemini Omni Flash (Gemini API) | Đẹp nhất, model video hiện tại của Google | Có | Trả phí theo giây (720p ≈ $0.07/s) |
+| Google Veo (Gemini API) | Đẹp, Veo 3.1 Preview đã tắt trên Gemini API từ 22/10/2026 | Có (Veo 3) | Trả phí theo giây |
 | fal.ai (Kling, Seedance, Hailuo, Veo…) | Đẹp | Tuỳ model | Trả phí theo giây |
-| Google Colab (LTX image-to-video) | Có, chất lượng thấp hơn (768×448) | Không | Miễn phí, chậm |
+| Google Colab (LTX / Wan image-to-video) | Có, chất lượng thấp hơn (LTX 768×448, Wan 2.2 1280×704) | Không | Miễn phí (T4) hoặc gói trả phí (G4/A100), chậm |
 | Ảnh tĩnh + zoom/lia máy | Không | Không | Miễn phí |
+
+## Dựng cảnh kiểu Google Flow
+
+App bắt chước cách Google Flow (công cụ làm phim dùng Veo / Gemini Omni) dựng cảnh:
+
+| Flow | Trong app |
+|---|---|
+| **Scenebuilder / Jump to**: một cảnh gồm nhiều shot ngắn, mỗi shot một góc máy | Tab 1️⃣ chọn **Độ dài mỗi shot** (mặc định 5s). Cảnh 8s → 2 shot × 4s. AI viết sẵn prompt từng shot (cột *Shot 1*, *Shot 2*… trong bảng, thêm cột bằng **➕ Thêm cột shot**). Mỗi shot bắt đầu từ **ảnh khung hình riêng** và ghép với shot trước bằng **cú cắt**, không nối từ khung hình cuối đã nhoè. |
+| **Frames to Video**: ảnh đầu + ảnh cuối | Tab 2️⃣ bật **🎯 Ảnh đầu + ảnh cuối cho mỗi shot**. App vẽ thêm ảnh kết thúc (theo cột *Shot · cuối*, gửi kèm ảnh đầu để giữ nhân vật và bối cảnh); model tạo chuyển động đi từ ảnh đầu tới ảnh cuối nên hành động đúng ý, ít trôi hình. Có ở `ltx-video-0.9.5-i2v`, `wan2.1-flf2v-14b-720p` (Colab), Gemini Omni Flash, model fal.ai có `end_image` / `tail_image` (vd Kling). Wan 2.2 5B chỉ nhận ảnh đầu. |
+| **Extend**: nối dài clip | Shot dài hơn mức model tạo một lần: `ltx-video-0.9.5-i2v` nối từ 17 khung cuối của đoạn trước. |
+| Prompt có cấu trúc | AI viết prompt theo thứ tự Google khuyên: chủ thể + hành động, bối cảnh, góc máy, ống kính, không khí; đổi cỡ cảnh giữa các shot (toàn → trung → cận). |
+| 24 khung hình/giây | Video xuất ra 24 fps khi mọi clip AI ≤ 25 fps (Veo, Omni, Wan 2.2, LTX), không nhân bản khung hình lên 30 fps. |
+
+Dự án cũ (chưa có shot) vẫn dùng được: mỗi cảnh là 1 shot, ảnh và clip đã tạo giữ nguyên. Muốn chia shot: chọn độ dài shot rồi viết lại kịch bản, hoặc điền cột *Shot 2* trong bảng.
 
 ## Giữ nhân vật giống nhau giữa các cảnh
 
 Ở tab 2️⃣, khi nguồn video là **Ảnh tĩnh + zoom/lia máy**, hoặc khi bạn tích **🖼️ Bắt đầu từ ảnh khung hình** với nguồn hỗ trợ image-to-video:
 
-1. **Ảnh nhân vật**: bấm **✨ Tạo ảnh nhân vật** (AI vẽ nhân vật ở 3 góc), hoặc tải ảnh của bạn lên.
-2. **Ảnh khung hình**: bấm **🎨 Tạo ảnh khung hình**. Mỗi cảnh được vẽ một ảnh, có gửi kèm ảnh nhân vật để AI vẽ cùng một nhân vật.
+1. **Ảnh nhân vật**: có tài liệu tham khảo / skill đã có ảnh nhân vật thì chọn **📚 Ảnh nhân vật từ tài liệu** (giống video gốc nhất: mỗi shot gửi ảnh thật của đúng những nhân vật trong shot). Không thì bấm **✨ Tạo ảnh nhân vật** (AI vẽ nhân vật ở 3 góc), hoặc tải ảnh của bạn lên.
+2. **Ảnh khung hình**: bấm **🎨 Tạo ảnh khung hình**. Mỗi shot được vẽ một ảnh, có gửi kèm ảnh nhân vật để AI vẽ cùng một nhân vật.
 3. **Tạo video**: mỗi clip bắt đầu từ ảnh khung hình của cảnh đó.
    - **Ảnh tĩnh + zoom/lia máy**: app chỉ zoom và lia máy, luân phiên 5 kiểu. Nhân vật không cử động.
    - **fal.ai / Veo / Sora / Replicate / worker**: model image-to-video làm cho ảnh chuyển động thật. Khi tích ô này, danh sách model chỉ hiện model image-to-video.
 
 Sửa prompt hoặc đổi ảnh nhân vật thì cảnh đó tự được đánh dấu **⚠️ cần tạo lại**. Ảnh và clip cũ vẫn được giữ cho tới khi tạo xong cái mới.
 
-**Cách miễn phí để có hình thật:** vẽ ảnh trên Google Colab (xem phần *Chạy model mở miễn phí* bên dưới).
+**Cách miễn phí, giống nhân vật nhất:** nguồn ảnh **Antigravity CLI (Nano Banana)**: dùng tài khoản Antigravity đã đăng nhập (cùng tài khoản dùng viết kịch bản), không tính tiền theo ảnh, nhận nhiều ảnh mẫu cùng lúc (từng nhân vật + phong cách), đọc hết prompt dài. Mỗi ảnh ~1–2 phút. Ảnh có một dấu ✦ nhỏ ở góc dưới phải. **Codex CLI (ChatGPT Plus – GPT Image)** làm được như Antigravity (vẽ theo nhiều ảnh mẫu, xem khung hình tài liệu, AI kiểm tra ảnh), trừ việc xem/nghe nguyên video, nếu mạng cho phép tài khoản ChatGPT của bạn (mạng công ty chặn: thử ở nhà). Chỉ phần **video** mới cần GPU (Colab) hoặc dịch vụ trả phí.
+
+**Cách miễn phí khác:** vẽ ảnh trên Google Colab (FLUX/SDXL, xem phần *Chạy model mở miễn phí* bên dưới). SDXL chỉ nhận 1 ảnh mẫu, FLUX không nhận ảnh mẫu, nên nhân vật kém giống video gốc hơn.
 
 **Cách trả phí rẻ:** dùng key Gemini cho nguồn ảnh **Gemini (Nano Banana)** và nguồn video **Ảnh tĩnh + zoom/lia máy** (không phải video AI). Chi phí là khoảng giá 1 ảnh × số cảnh; xem giá ở trang Gemini API. Key Gemini **phải bật thanh toán**: ở gói miễn phí mọi model tạo ảnh đều có hạn mức 0 và báo lỗi `HTTP 429 ... limit: 0`. Nên chọn model *flash-image*, vì model *pro-image* đắt hơn nhiều.
 
@@ -115,9 +151,20 @@ Chọn **720p, 1080p, 2K hoặc 4K** và một trong ba cách:
 - **Làm nét thêm** 30–50% là vừa; cao quá sẽ thấy viền gắt.
 - 2K/4K cho file lớn hơn nhiều và ghép lâu hơn (3 cảnh 4K lần đầu khoảng 3 phút trên Intel Core Ultra 7).
 
-## Âm thanh (tab 4️⃣)
+## Nhạc nền & tiếng động (tab 3️⃣)
 
-- **Nhạc nền**: tải file mp3/wav/m4a lên. File được lưu vào thư mục `music/` và dùng lại được cho mọi dự án.
+Chọn một trong ba:
+
+| Chế độ | App làm gì |
+|---|---|
+| 🤖 **Tự động (theo skill)** (mặc định) | Nhạc nền = đoạn nhạc dài nhất trong thư viện âm thanh của skill / tài liệu, âm lượng 15%, tự giảm khi có lời đọc; chèn tiếng động & giọng nhân vật đúng giây ở cột 🔊 (80%); giữ tiếng gốc của clip nếu model tạo tiếng. Skill chưa có nhạc thì không có nhạc nền. |
+| 🔇 **Không có** | Không nhạc nền, không tiếng động thêm. Chỉ còn lời đọc (nếu bật) và tiếng gốc của clip (nếu có). |
+| ⚙️ **Thiết đặt** | Hiện bảng chỉnh đầy đủ như dưới đây. Dự án cũ đã chọn nhạc sẵn thì mở ở chế độ này. |
+
+Bảng **⚙️ Thiết đặt**:
+
+- **Nhạc nền**: tải file mp3/wav/m4a lên. File được lưu vào thư mục `music/` và dùng lại được cho mọi dự án. Tài liệu tham khảo có đoạn nhạc trong thư viện âm thanh thì chọn được **🎵 Từ video mẫu** (lặp cho đủ dài).
+- **🔊 Tiếng động & giọng nhân vật từ video mẫu**: các tiếng trong thư viện âm thanh của tài liệu, phát đúng giây đã ghi ở cột 🔊 của từng shot (vd `snd03@1.5` = giây 1.5 của shot). Có thanh âm lượng riêng.
 - **Tự giảm nhạc khi có lời đọc** (ducking): nhạc nhỏ xuống khi có giọng đọc, rồi to lên lại khi giọng dừng.
 - **🔈 Giữ âm thanh gốc của clip**: dùng với model có tạo tiếng (Veo 3, Sora 2, Seedance, Kling…). App bật `generate_audio` sẵn trong tham số model, và tự bật ô này (âm lượng 100%) khi clip có tiếng.
 
@@ -129,14 +176,16 @@ Chọn **720p, 1080p, 2K hoặc 4K** và một trong ba cách:
 - Dùng API key: Claude, OpenAI, Gemini, hoặc API tương thích OpenAI (OpenRouter, Ollama…).
 
 **Tạo ảnh**
+- **Antigravity CLI (Nano Banana, theo gói, không tốn tiền theo ảnh)**, **Codex CLI (ChatGPT Plus – GPT Image, theo gói)**: bấm Kết nối để vẽ thử 1 ảnh; chỉ báo kết nối được khi CLI vẽ ra ảnh thật.
 - Demo (miễn phí), **Google Colab / card NVIDIA (FLUX.1-schnell hoặc SDXL, miễn phí)**, Gemini (Nano Banana, cần bật thanh toán), fal.ai (Flux, Nano Banana, Seedream, Qwen…), OpenAI (GPT Image).
-- **🔍 AI kiểm tra ảnh** (bật sẵn, dùng cho mọi nguồn ảnh): mô hình AI ở bước 1 (Claude/Codex/Gemini CLI hoặc API, phải xem được ảnh) chấm từng ảnh 0–10 so với mô tả cảnh: đủ nhân vật, đúng dáng (béo/gầy), màu, trang phục, hành động, bối cảnh. Dưới 8 điểm thì vẽ lại với câu sửa lỗi đặt đầu prompt (tối đa 3 lần, chỉnh được), giữ ảnh điểm cao nhất. Điểm và lỗi hiện dưới từng ảnh. Mỗi lần chấm khoảng 10 giây.
+- **🔍 AI kiểm tra ảnh** (bật sẵn, dùng cho mọi nguồn ảnh): mô hình AI ở bước 1 (Claude/Codex/Gemini/Antigravity CLI hoặc API, phải xem được ảnh) chấm từng ảnh 0–10 so với mô tả cảnh (và so với **ảnh thật của từng nhân vật** khi dùng ảnh nhân vật từ tài liệu): đủ nhân vật, đúng dáng (béo/gầy), mặt, màu, trang phục, hành động, bối cảnh. Dưới 8 điểm thì vẽ lại với câu sửa lỗi đặt đầu prompt (tối đa 3 lần, chỉnh được), giữ ảnh điểm cao nhất. Điểm và lỗi hiện dưới từng ảnh. Mỗi lần chấm khoảng 10 giây.
 
 **Tạo video**
 - Ảnh tĩnh + zoom/lia máy (không phải video AI; phần video miễn phí, chỉ tốn tiền ảnh).
 - fal.ai: một key dùng được nhiều model như Kling, Veo 3.1, Seedance, Hailuo, Wan, LTX…; danh sách model lấy trực tiếp từ fal.ai.
+- **Google Gemini Omni Flash** (`gemini-omni-1.2-flash`, Gemini API, dùng chung `GEMINI_API_KEY`, cần bật thanh toán): clip 3–15 giây (ảnh đầu + ảnh cuối tối đa 10 giây), 24 fps, 360p–4K, luôn có tiếng. App dặn model không nói lời thoại (lời đọc do app lồng tiếng). Giá tham khảo mỗi giây: 360p $0.023, 720p $0.07, 1080p $0.104, 4K $0.209.
 - Google Veo (Gemini API, cần bật thanh toán và có quyền dùng Veo), OpenAI Sora, Replicate.
-- Google Colab hoặc máy có card NVIDIA, chạy model mở LTX-Video và Wan 2.1 (xem phần bên dưới).
+- Google Colab hoặc máy có card NVIDIA, chạy model mở LTX-Video, Wan 2.2 và Wan 2.1 (xem phần bên dưới).
 - Demo: chỉ là ảnh giữ chỗ, không phải video AI.
 
 **Giọng đọc**
@@ -155,11 +204,17 @@ Cùng một worker vẽ được cả **ảnh** lẫn **video**.
 |---|---|---|
 | `flux-schnell` | chữ → ảnh | **Nên dùng.** FLUX.1-schnell 4-bit (Apache-2.0, không cần tài khoản HF). Đọc prompt dài (~256 token) nên vẽ đúng dáng nhân vật, nhiều nhân vật khác nhau, hành động, bối cảnh. Không nhận ảnh tham chiếu: app đưa mô tả nhân vật đầy đủ vào mọi cảnh. ~1 phút/ảnh trên T4 |
 | `sdxl` | chữ → ảnh | SDXL + IP-Adapter: lấy màu lông, chất liệu, nét vẽ từ ảnh nhân vật nhưng không chép bố cục. Chỉ đọc ~75 token đầu prompt, hay trộn 2 nhân vật thành một. Dùng khi cần bám ảnh tham chiếu |
-| `ltx-video-i2v` | ảnh → video | LTX-Video 0.9.1, 768×448 (dọc 448×768), không có tiếng. Model ~25 GB, notebook tải trước trong nền |
+| `ltx-video-0.9.5-i2v` | ảnh → video | **Nên dùng cho kiểu Flow trên T4.** LTX-Video 0.9.5, 768×448, 24 fps, tối đa 6 giây/đoạn. Nhận **ảnh đầu + ảnh cuối** và **nối dài từ 17 khung cuối**. Dùng chung T5 với 0.9.1, notebook tải trước trong nền |
+| `ltx-video-i2v` | ảnh → video | LTX-Video 0.9.1, 768×448 (dọc 448×768), không có tiếng. Model ~25 GB, notebook tải trước trong nền. Hay nhoè khi nhân vật cử động nhanh |
+| `wan2.2-ti2v-5b` | ảnh → video | Wan 2.2 TI2V 5B, 1280×704 (dọc 704×1280), 24 fps, tối đa 5 giây/cảnh. Chuyển động đẹp hơn LTX. Model ~34 GB, chỉ hiện khi GPU ≥ 20 GB (Colab L4, G4, A100, H100), notebook tải trước trong nền |
+| `wan2.1-i2v-14b-480p` / `-fast` | ảnh → video | Wan 2.1 I2V 14B, 832×480, 16 fps. Rất nặng (~90 GB, không tải trước), chỉ hiện khi GPU ≥ 38 GB. Bản `-fast` dùng LoRA lightx2v 4 bước |
+| `wan2.1-flf2v-14b-720p` | ảnh đầu + cuối → video | Wan 2.1 FLF2V 14B, 1280×720, 16 fps, tối đa 5 giây. Rất nặng (~80 GB, không tải trước), chỉ hiện khi GPU ≥ 38 GB (nên A100 80 GB / H100) |
+| `ltx-video` | chữ → video | thử nghiệm, 768×448 |
+| `wan2.1-t2v-1.3b` | chữ → video | thử nghiệm, 832×480, chậm hơn. Không nhận ảnh nên không giữ được nhân vật |
+
+**Độ dài prompt model mở đọc được** (phần sau bị bỏ): LTX 256 token (worker bản 7; bản cũ 128), Wan 512, FLUX 256, SDXL ~225. Tab 2️⃣ báo cảnh nào có prompt dài quá. Prompt cho model mở luôn đặt nhân vật + hành động lên đầu. Model API (Veo, Omni, Kling, Nano Banana…) đọc hàng nghìn token.
 
 Text encoder T5-XXL được nạp **một lần**, dạng 4-bit tính bằng fp32 (~3 GB, không tràn số trên T4), dùng chung cho FLUX và LTX. Nếu ảnh/video ra toàn màu đen (fp16 tràn số), worker tự nạp lại model ở bf16 và tạo lại.
-| `ltx-video` | chữ → video | thử nghiệm, 768×448 |
-| `wan2.1-t2v-1.3b` | chữ → video | thử nghiệm, 832×480, chậm hơn |
 
 ### Google Colab (miễn phí, không cần card): cách được khuyên dùng
 
@@ -170,7 +225,7 @@ Text encoder T5-XXL được nạp **một lần**, dạng 4-bit tính bằng fp
 3. Đợi ô **③** in ra **URL** (`https://….trycloudflare.com`) và **TOKEN**, khoảng 1–3 phút.
 4. Trong app: tab ⚙️ Kết nối → 🖼️ Tạo ảnh → **Google Colab** → dán URL và TOKEN → **🔌 Kết nối**. Worker bản mới có `flux-schnell` thì app tự chuyển sang model này.
    Mục 🎬 Tạo video → Google Colab tự kết nối theo.
-5. Tab 2️⃣: nguồn video **Google Colab** (model `ltx-video-i2v`, chuyển động thật) hoặc **Ảnh tĩnh + zoom/lia máy** (nhanh hơn), nguồn ảnh **Google Colab** (model `flux-schnell`) → **🎨 Tạo ảnh khung hình** → **🎬 Tạo video**. Nên tạo hết ảnh trước rồi mới tạo video: worker chỉ phải đổi model một lần.
+5. Tab 2️⃣: nguồn video **Google Colab** (model `ltx-video-0.9.5-i2v` trên T4, `wan2.2-ti2v-5b` trên G4/L4/A100; chuyển động thật) hoặc **Ảnh tĩnh + zoom/lia máy** (nhanh hơn), nguồn ảnh **Google Colab** (model `flux-schnell`) → **🎨 Tạo ảnh khung hình** → **🎬 Tạo video**. Nên tạo hết ảnh trước rồi mới tạo video: worker chỉ phải đổi model một lần.
 
 Lưu ý:
 - **Giữ tab Colab mở** trong lúc tạo. Ô ④ cuối notebook hiển thị tiến độ, cứ để nó chạy.
@@ -201,10 +256,12 @@ gen_video/
 ├─ studio/              ← code xử lý (LLM, ảnh, video, TTS, ghép)
 ├─ worker/              ← worker GPU (Colab notebook + script cho máy NVIDIA)
 ├─ music/               ← thư viện nhạc nền
+├─ skills/<tên>/        ← skill: skill.json, frames/, characters/ (ảnh nhân vật), sounds/ (tiếng động, giọng, nhạc), media/ (bản sao gọn video gốc)
 ├─ models/piper/        ← giọng Piper đã tải
 ├─ .env                 ← API key (tự tạo khi bấm Kết nối, KHÔNG chia sẻ file này)
 └─ projects/<dự án>/
    ├─ project.json      ← kịch bản, cài đặt
+   ├─ ref/              ← tài liệu tham khảo vừa phân tích (cùng cấu trúc với skill)
    ├─ character.png     ← ảnh nhân vật tham chiếu
    ├─ frames/           ← ảnh khung hình từng cảnh
    ├─ clips/            ← clip từng cảnh

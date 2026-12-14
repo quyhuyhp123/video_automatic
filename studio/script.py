@@ -17,9 +17,45 @@ def _length_rule(lang: str, seconds: float) -> str:
     return f"at most {int(seconds * 2.4)} words"
 
 
+def shots_per_scene(clip_seconds: float, shot_seconds: float) -> int:
+    """Số shot mỗi cảnh (như Flow: mỗi shot ≤ shot_seconds giây, ghép bằng cú cắt)."""
+    if not shot_seconds or shot_seconds >= clip_seconds:
+        return 1
+    return max(1, min(MAX_SHOTS, math.ceil(clip_seconds / shot_seconds - 0.01)))
+
+
+MAX_SHOTS = 4
+
+
 def generate_script(llm: LLMProvider, topic: str, style: dict, aspect: str, total_seconds: int,
-                    clip_seconds: float, lang: str, extra: str = "", reference: str = "") -> dict:
+                    clip_seconds: float, lang: str, extra: str = "", reference: str = "",
+                    shot_seconds: float = 0, cast_ids: list[str] | None = None,
+                    sound_ids: list[str] | None = None) -> dict:
+    """cast_ids / sound_ids: id nhân vật và id âm thanh của tài liệu tham khảo (đã liệt kê trong `reference`):
+    mỗi shot ghi nhân vật nào xuất hiện ("cast") và tiếng nào phát lúc nào ("sfx")."""
     n = max(1, math.ceil(total_seconds / clip_seconds))
+    k = shots_per_scene(clip_seconds, shot_seconds)
+    per = clip_seconds / k
+    cast_ids, sound_ids = list(cast_ids or []), list(sound_ids or [])
+    who_rule = ('Call every character by its exact CAST name and list the ids of the characters on screen in "cast"; '
+                "any character not in the CAST must be described fully each time it appears."
+                if cast_ids else 'Refer to the protagonist as "the main character"; describe any other character '
+                                 "fully each time it appears.")
+    extra_fields = ""
+    extra_text = ""
+    if cast_ids:
+        extra_fields += ', "cast": ["c1"]'
+        extra_text += (f'\nFor every shot also write "cast": the ids ({", ".join(cast_ids)}) of the CAST characters '
+                       "visible in that shot (empty list if none).")
+    if sound_ids:
+        extra_fields += ', "sfx": [{"id": "snd01", "at": 0.5}]'
+        extra_text += (f'\nFor every shot also write "sfx": sounds from the SOUND LIBRARY ({", ".join(sound_ids)}) to play '
+                       f'in that shot, "at" = seconds from the start of the shot (0-{per:g}). Use them where the action '
+                       "really matches (impacts, money, explosions, a character's angry/crying/laughing voice...), "
+                       "usually 0-2 per shot; empty list if none fits.")
+    shots_rule = (f"exactly {k} SHOTS of about {per:g} seconds each, like an editor cutting between camera angles "
+                  f"(the shots are joined with hard cuts and together last {clip_seconds:g} seconds)"
+                  if k > 1 else f"ONE SHOT of {clip_seconds:g} seconds")
     prompt = f"""You are the director and screenwriter of a short narrated AI-generated video.
 
 SOURCE / TOPIC:
@@ -30,20 +66,31 @@ SOURCE / TOPIC:
 REQUIREMENTS
 - Visual style: {style['name']} — {style['anchor']}
 - Aspect ratio: {aspect} ({'vertical, frame subjects for portrait' if aspect == '9:16' else 'horizontal'}).
-- Total length about {total_seconds} seconds = exactly {n} scenes, each scene is ONE {clip_seconds:g}-second AI video clip
-  (real animated motion, like a shot from an animated film); the clips are joined into one video.
+- Total length about {total_seconds} seconds = exactly {n} scenes. Each scene = one narration line shown over
+  {shots_rule}. Every shot is one AI video clip with real animated motion, like a shot from an animated film.
 - Narration language: {LANG_ENGLISH_NAME.get(lang, lang)}. Each scene's narration must be {_length_rule(lang, clip_seconds)}
   so it can be read aloud naturally within {clip_seconds:g} seconds.
 - Strong hook in scene 1, clear story progression, satisfying ending.
 {('- Extra instructions from the user: ' + extra.strip()) if extra.strip() else ''}
 
-For every scene write "visual_prompt" IN ENGLISH for an image-to-video / text-to-video model:
-- Self-contained (the model sees each prompt alone): describe the setting, the characters, what MOVES during the
-  {clip_seconds:g} seconds (body action, facial expression change, objects, other characters), camera framing and
-  camera movement, lighting. Write it as continuous action with verbs, not a still description.
-- Do NOT restate the art style (it is added automatically). Refer to the protagonist as "the main character";
-  describe any other character fully each time it appears.
-- One clear action beat per scene that fits in {clip_seconds:g} seconds. No on-screen text, no spoken words in the prompt.
+For every shot write "prompt" IN ENGLISH for an image-to-video / text-to-video model, structured like a Google
+Veo / Flow prompt, in this order:
+1. Subject and action: who is on screen and what MOVES during the shot (body action, facial expression change,
+   objects, other characters), with strong verbs. ONE clear action beat that fits in {per:g} seconds.
+2. Setting: where it happens, background details, the important props.
+3. Camera: shot size (wide / medium / close-up / extreme close-up), camera angle, and camera movement (static,
+   slow push-in, pan, tracking, orbit, crane...).
+4. Lens and focus, only when useful (shallow depth of field, rack focus...).
+5. Ambiance: lighting, colors, mood.
+Rules for shot prompts:
+- Self-contained (the model sees each prompt alone): never write "same as before" or "the previous shot".
+- Do NOT restate the art style (it is added automatically). {who_rule}
+{'- Inside a scene, vary shot size and angle between consecutive shots (e.g. wide establishing shot, then medium, then close-up reaction) while keeping the same place, the same characters and one continuous moment.' if k > 1 else ''}
+- No on-screen text, no spoken words in the prompt.
+
+For every shot also write "end" IN ENGLISH: one sentence describing the LAST frame of that shot (final pose,
+position and expression of the characters, same setting and camera framing). It is used to draw the shot's ending
+keyframe, so describe a still moment, not a movement.{extra_text}
 
 Also write "sound" IN ENGLISH for video models that generate audio: sound effects, ambience and non-verbal
 character sounds of the scene (e.g. "office ambience, keyboard clatter, a loud surprised meow"), max 20 words,
@@ -54,16 +101,66 @@ Also write "character": one English sentence describing the main character's fix
 {('Base it on this look: ' + style['character']) if style.get('character') else ''}
 
 Output ONLY valid JSON, no markdown, in exactly this shape:
-{{"title": "...", "character": "...", "scenes": [{{"narration": "...", "visual_prompt": "...", "sound": "..."}}]}}
+{{"title": "...", "character": "...", "scenes": [{{"narration": "...", "shots": [{{"prompt": "...", "end": "..."{extra_fields}}}], "sound": "..."}}]}}
 """
     data = complete_json(llm, prompt)
     if not isinstance(data, dict) or not isinstance(data.get("scenes"), list) or not data["scenes"]:
         raise ProviderError(f"Kết quả không có danh sách cảnh: {json.dumps(data, ensure_ascii=False)[:300]}")
-    scenes = [{"narration": str(s.get("narration", "")).strip(), "visual_prompt": str(s.get("visual_prompt", "")).strip(),
-               "sound": str(s.get("sound", "")).strip()}
-              for s in data["scenes"] if isinstance(s, dict)]
+    scenes = []
+    for s in data["scenes"]:
+        if not isinstance(s, dict):
+            continue
+        shots = parse_shots(s, cast_ids, sound_ids, per)
+        scenes.append({"narration": str(s.get("narration", "")).strip(),
+                       "visual_prompt": shots[0]["prompt"] if shots else "", "shots": shots,
+                       "sound": str(s.get("sound", "")).strip()})
     return {"title": str(data.get("title", "")).strip(), "character": str(data.get("character", "")).strip(),
             "scenes": scenes}
+
+
+def _ids(raw, allowed: list[str]) -> list[str]:
+    vals = raw if isinstance(raw, list) else str(raw or "").replace(";", ",").split(",")
+    return [x for x in dict.fromkeys(str(v).strip() for v in vals) if x in allowed]
+
+
+def parse_sfx(raw, allowed: list[str], shot_len: float) -> list[dict]:
+    """[{"id", "at"}] hợp lệ: id có trong thư viện, at trong khoảng 0..độ dài shot."""
+    out = []
+    for x in raw if isinstance(raw, list) else []:
+        if isinstance(x, dict):
+            sid, at = str(x.get("id") or "").strip(), x.get("at", 0)
+        else:
+            sid, _, at = str(x).partition("@")
+        try:
+            at = max(0.0, min(float(at or 0), max(0.0, shot_len - 0.1)))
+        except (TypeError, ValueError):
+            at = 0.0
+        if sid in allowed:
+            out.append({"id": sid, "at": round(at, 2)})
+    return out[:4]
+
+
+def parse_shots(scene: dict, cast_ids: list[str] | None = None, sound_ids: list[str] | None = None,
+                shot_len: float = 5.0) -> list[dict]:
+    """Danh sách shot của một cảnh từ kết quả LLM; LLM trả kiểu cũ (chỉ có visual_prompt) thì coi là 1 shot."""
+    raw = scene.get("shots")
+    shots = []
+    if isinstance(raw, list):
+        for x in raw[:MAX_SHOTS]:
+            if isinstance(x, dict):
+                pr, end = str(x.get("prompt") or x.get("visual_prompt") or "").strip(), str(x.get("end") or "").strip()
+            else:
+                pr, end = str(x).strip(), ""
+            if pr:
+                sh = {"prompt": pr, "end": end}
+                if cast_ids and isinstance(x, dict):
+                    sh["cast"] = _ids(x.get("cast"), cast_ids)
+                if sound_ids and isinstance(x, dict):
+                    sh["sfx"] = parse_sfx(x.get("sfx"), sound_ids, shot_len)
+                shots.append(sh)
+    if not shots and str(scene.get("visual_prompt") or "").strip():
+        shots = [{"prompt": str(scene["visual_prompt"]).strip(), "end": str(scene.get("end") or "").strip()}]
+    return shots
 
 
 def translate(llm: LLMProvider, texts: list[str], src: str, dst: str, clip_seconds: float) -> list[str]:

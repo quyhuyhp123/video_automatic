@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import base64
+import os
 import re
 import textwrap
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -14,6 +16,7 @@ from dataclasses import dataclass
 
 from . import config, falapi, media, worker_client
 from .base import TIMEOUT, Provider, ProviderError, Setting, auth_check, http_error
+from .llm import IMAGE_EXT, LLM_PROVIDERS, task_file
 
 Log = Callable[[str], None]
 
@@ -249,6 +252,106 @@ class WorkerImage(ImageProvider):
 _FEATURES: dict[str, tuple[float, list[str]]] = {}
 
 
+# ---------------------------------------------------------------- CLI theo gói (Antigravity, Codex)
+CLI_IMAGE_TASK = """TASK: create exactly ONE image with your built-in IMAGE GENERATION tool and save it as {out} in the
+current working directory (<TASK_DIR>).
+- Do NOT write code and do NOT draw the image programmatically (no Python/PIL/SVG/HTML/canvas/ffmpeg).
+- Do NOT search the web, do NOT ask questions, do NOT create any other file.
+- Aspect ratio: {orient}.
+{refs}{save}- Use the IMAGE PROMPT below as the generation prompt, unchanged.
+
+IMAGE PROMPT:
+\"\"\"{prompt}\"\"\"
+
+When the file is saved reply with exactly: SAVED {out}
+If you have no image generation tool reply with exactly: NO_IMAGE_TOOL"""
+
+
+@dataclass
+class CLIImage(ImageProvider):
+    """Vẽ ảnh bằng công cụ tạo ảnh có sẵn trong CLI theo gói đăng ký: Antigravity (Nano Banana), Codex (ChatGPT
+    Plus). Không tốn tiền theo ảnh, chỉ tính vào hạn mức của tài khoản. Nhận nhiều ảnh tham chiếu (nhân vật, khung
+    hình đầu, ảnh mẫu phong cách) như Nano Banana trên API. Mỗi ảnh mất khoảng 1–2 phút."""
+    cli: str = ""  # pid của CLI trong LLM_PROVIDERS (agy_cli / codex_cli)
+
+    def _p(self):
+        return next(p for p in LLM_PROVIDERS if p.pid == self.cli)
+
+    def test(self):
+        p = self._p()
+        try:
+            p.exe()
+        except ProviderError as e:
+            return False, str(e), []
+        try:
+            models = p.list_models()
+        except Exception:
+            models = []
+        tmp = config.PROJECTS_DIR / ".llm_workdir" / f"probe_{self.pid}.png"
+        t0 = time.time()
+        try:  # chỉ báo kết nối được khi CLI vẽ ra ảnh thật
+            self.generate(self.setting("model"), "A simple flat icon of a red apple on a plain white background.",
+                          "16:9", [], tmp, lambda m: None)
+        except ProviderError as e:
+            return False, str(e)[:400], []
+        finally:
+            tmp.unlink(missing_ok=True)
+        return True, f"Connect success (vẽ thử 1 ảnh mất {time.time() - t0:.0f} giây)", models
+
+    def generate(self, model, prompt, aspect, refs, out, log):
+        p = self._p()
+        orient = {"9:16": "vertical 9:16 (portrait)", "16:9": "horizontal 16:9 (landscape)",
+                  "1:1": "square 1:1"}.get(aspect, aspect)
+        refs = [Path(r) for r in refs or []]
+        ref_txt = ""
+        if refs:  # đường dẫn tuyệt đối: công cụ tạo ảnh của Codex chỉ nhận đường dẫn tuyệt đối
+            names = [f"<TASK_DIR>{os.sep}{task_file(n, r)}" for n, r in enumerate(refs, 1)]
+            ref_txt = ("- Give these reference image files to the image generation tool as input images, in this order "
+                       "(the prompt calls them the first, second... reference image): " + ", ".join(names) + ".\n")
+        save = ""
+        if p.kind == "codex":  # image_gen của Codex lưu vào $CODEX_HOME/generated_images/… → phải chép về thư mục này
+            save = ("- Your image tool saves its output under $CODEX_HOME/generated_images/. After generating, COPY "
+                    "that file to <TASK_DIR>" + os.sep + "result.png (a plain file copy, not a re-drawing).\n")
+        task = CLI_IMAGE_TASK.format(out="result.png", orient=orient, refs=ref_txt, save=save, prompt=prompt.strip())
+        log(f"Đang vẽ ảnh bằng {p.label}…")
+        t0 = time.time()
+        answer, folder = p.run_task(task, refs, timeout=900, write=True, model=model or None)
+        try:
+            inputs = {Path(task_file(n, r)).stem for n, r in enumerate(refs, 1)}
+            made = sorted((x for x in folder.rglob("*") if x.suffix.lower() in IMAGE_EXT and x.stem not in inputs),
+                          key=lambda x: (x.name != "result.png", -x.stat().st_mtime))
+            if not made and p.kind == "codex":  # Codex không chép được (sandbox): lấy ảnh mới nhất nó vừa tạo
+                made = _codex_generated_since(t0)
+            if not made:
+                if "NO_IMAGE_TOOL" in answer:
+                    raise ProviderError(f"{p.label} không có công cụ tạo ảnh.")
+                raise ProviderError(f"{p.label} không tạo ra ảnh: {answer.strip()[-300:]}")
+            return media.to_png(made[0].read_bytes(), out)
+        finally:
+            import shutil
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+_CODEX_CLAIMED: set[str] = set()
+_CODEX_LOCK = threading.Lock()
+
+
+def _codex_generated_since(t0: float) -> list[Path]:
+    """Ảnh Codex tạo sau t0 trong $CODEX_HOME/generated_images (mặc định ~/.codex). Mỗi ảnh chỉ trao cho một việc
+    (vẽ song song nhiều shot không bị lấy nhầm cùng một ảnh); lấy ảnh cũ nhất chưa ai nhận."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "generated_images"
+    if not home.is_dir():
+        return []
+    found = sorted((x for x in home.rglob("*") if x.suffix.lower() in IMAGE_EXT and x.stat().st_mtime >= t0 - 2),
+                   key=lambda x: x.stat().st_mtime)
+    with _CODEX_LOCK:
+        for x in found:
+            if str(x) not in _CODEX_CLAIMED:
+                _CODEX_CLAIMED.add(str(x))
+                return [x]
+    return []
+
+
 def uses_ref_image(model: str) -> bool:
     """Model ảnh trên worker có nhận ảnh nhân vật tham chiếu (IP-Adapter) không. FLUX thì không."""
     return "flux" not in (model or "").lower()
@@ -265,6 +368,15 @@ IMAGE_PROVIDERS: list[ImageProvider] = [
              key_env="FAL_KEY", key_link="https://fal.ai/dashboard/keys", settings=[MODEL]),
     OpenAIImage("openai_img", "OpenAI (GPT Image)", "Dùng chung key OpenAI API.", key_env="OPENAI_API_KEY",
                 key_link="https://platform.openai.com/api-keys", settings=[MODEL]),
+    CLIImage("agy_img", "Antigravity CLI (Nano Banana, theo gói – không tốn tiền theo ảnh)",
+             "Dùng tài khoản Antigravity đã đăng nhập ở mục Viết kịch bản. Nano Banana nhận nhiều ảnh tham chiếu nên "
+             "giữ nhân vật giống video mẫu. Mỗi ảnh ~1–2 phút, tính vào hạn mức của tài khoản. Bấm Kết nối để vẽ thử "
+             "1 ảnh. Model: nên chọn bản '-low' cho nhanh (chỉ là model điều khiển, ảnh vẫn do Nano Banana vẽ).",
+             settings=[MODEL], cli="agy_cli"),
+    CLIImage("codex_img", "Codex CLI (ChatGPT Plus – GPT Image, theo gói)",
+             "Dùng tài khoản ChatGPT đã đăng nhập Codex CLI. Bấm Kết nối để vẽ thử 1 ảnh: chỉ báo kết nối được khi "
+             "Codex vẽ ra ảnh thật (một số mạng công ty chặn tài khoản ChatGPT cá nhân).",
+             settings=[MODEL], cli="codex_cli"),
     WorkerImage("colab_img", "Google Colab (FLUX / SDXL, miễn phí trên GPU Colab)",
                 "Chạy notebook worker/stickman_colab.ipynb trên Colab. Dùng chung URL + token với Colab ở mục Tạo video. "
                 "flux-schnell: hiểu prompt dài, vẽ đúng dáng nhân vật/hành động/nhiều nhân vật (nên dùng). sdxl: nhận "
@@ -284,10 +396,24 @@ def _style_ref_note(n: int) -> str:
             "image(s) exactly; copy only their style, not their content or layout.") if n else ""
 
 
+def _style_ref_them(n: int) -> str:
+    """Như _style_ref_note, nhưng gọi các ảnh mẫu phong cách là "them" (câu trước đã nói chúng là ảnh nào)."""
+    return _style_ref_note(n).replace(f" the {n} attached style reference image(s)", " them")
+
+
 def character_sheet_prompt(style_anchor: str, character: str, n_style_refs: int = 0) -> str:
     return (f"{style_anchor} Character design reference sheet of {character}: the same character shown full body "
             "three times side by side — front view, side view, back view — neutral standing pose, plain white "
             "background, consistent proportions and art style." + _style_ref_note(n_style_refs) + " No text, no labels.")
+
+
+def clean_character_prompt(style_anchor: str, name: str, look: str) -> str:
+    """Vẽ lại ảnh nhân vật cắt từ video thành ảnh sạch: một mình, toàn thân, nền trơn – ảnh mẫu tốt hơn cho mọi shot."""
+    return (f"{style_anchor} Character reference image of {name}: {look.strip().rstrip('.')}. Draw EXACTLY the same "
+            "character as in the reference image: same species, head shape, face, eyes, body proportions and fatness, "
+            "fur/skin colors and patterns, clothing, accessories, art style and rendering. Full body, standing, front "
+            "three-quarter view, the character alone and centered, on a plain light grey seamless studio background, "
+            "soft even lighting. Remove every other character, object, background element, text, logo and watermark.")
 
 
 def character_portrait_prompt(style_anchor: str, character: str, n_style_refs: int = 0) -> str:
@@ -299,11 +425,70 @@ def character_portrait_prompt(style_anchor: str, character: str, n_style_refs: i
             f"background, soft even lighting. {style_anchor}")
 
 
-def keyframe_prompt(style_anchor: str, character: str, visual: str, has_ref: bool, n_style_refs: int = 0) -> str:
+_ORD = ["FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH", "SEVENTH", "EIGHTH"]
+
+
+def cast_text(cast: list[tuple[str, str]]) -> str:
+    """Mô tả chữ các nhân vật có trong shot: 'Fat Cat: ...; Horse Boss: ...'."""
+    return "; ".join(f"{n}: {look.strip().rstrip('.')}" for n, look in cast)
+
+
+def cast_note(cast: list[tuple[str, str]], offset: int = 0) -> str:
+    """Câu dặn cho ảnh tham chiếu nhân vật: ảnh thứ mấy là ai, vẽ đúng y như ảnh (ảnh cắt từ video gốc)."""
+    if not cast:
+        return ""
+    who = "; ".join(f"the {_ORD[offset + k] if offset + k < len(_ORD) else str(offset + k + 1) + 'th'} reference image "
+                    f"shows {n}" for k, (n, _) in enumerate(cast))
+    return (f" Character references: {who}. Draw each of these characters EXACTLY as in its reference image: same "
+            "species, head shape, face, eyes, body proportions and fatness, fur/skin colors and patterns, clothing and "
+            "accessories. Use the character references only for the characters' look, not for pose, background or "
+            "layout.")
+
+
+def keyframe_prompt(style_anchor: str, character: str, visual: str, has_ref: bool, n_style_refs: int = 0,
+                    cast: list[tuple[str, str]] | None = None) -> str:
+    """cast = [(tên, mô tả)] theo đúng thứ tự ảnh nhân vật gửi kèm (ảnh cắt từ video gốc); có cast thì thay cho
+    ảnh nhân vật chính của dự án."""
+    if cast:
+        keep = cast_note(cast)
+        if n_style_refs:
+            keep += " The remaining reference images are style references only." + _style_ref_them(n_style_refs)
+        return (f"{style_anchor} Characters in this shot: {cast_text(cast)}. Scene: {visual}{keep} A single cinematic "
+                "frame, full scene composition. No text, no letters, no captions, no speech bubbles.")
     first = "the FIRST reference image" if n_style_refs else "the reference image"
     keep = (f" Keep the main character EXACTLY as in {first}: same head shape, face, proportions, "
             "clothing, colors and art style. Use it only for the character's look, not for layout.") if has_ref else ""
     if n_style_refs:
-        keep += (" The other reference images" if has_ref else " The reference images") +             " are style references only:" + _style_ref_note(n_style_refs).replace(f" the {n_style_refs} attached style reference image(s)", " them")
-    return (f"{style_anchor} Main character: {character}. Scene: {visual}{keep} A single cinematic frame, "
+        keep += ((" The other reference images" if has_ref else " The reference images")
+                 + " are style references only:" + _style_ref_them(n_style_refs))
+    who = f" Main character: {character}." if character.strip() else ""  # giữ y chuỗi cũ: ảnh đã vẽ không bị coi là cũ
+    return (f"{style_anchor}{who} Scene: {visual}{keep} A single cinematic frame, "
             "full scene composition. No text, no letters, no captions, no speech bubbles.")
+
+
+def end_visual(end: str, visual: str) -> str:
+    """Mô tả khung hình KẾT THÚC của một shot (Frames to video): trạng thái cuối đặt lên đầu, cảnh để sau."""
+    end = (end or "").strip().rstrip(".")
+    if not end:
+        return f"The final moment of this shot, the action just completed: {visual}"
+    return f"{end}. Same shot, final moment of: {visual}"
+
+
+def endframe_prompt(style_anchor: str, character: str, end: str, visual: str, has_char_ref: bool,
+                    n_style_refs: int = 0, cast: list[tuple[str, str]] | None = None) -> str:
+    """Ảnh khung hình cuối cho nguồn ảnh nhận ảnh tham chiếu (Antigravity, Gemini, fal /edit, GPT Image): ảnh tham
+    chiếu ĐẦU TIÊN là ảnh khung hình đầu của chính shot đó → giữ nguyên bối cảnh, góc máy, ánh sáng; chỉ đổi tư
+    thế. Sau đó là ảnh nhân vật (cast, theo thứ tự) hoặc ảnh nhân vật chính, rồi ảnh mẫu phong cách."""
+    keep = (" The FIRST reference image is the opening frame of this same shot: keep exactly the same setting, "
+            "background, camera framing, lighting, characters and art style; change only poses, positions and "
+            "expressions as described.")
+    if cast:
+        keep += cast_note(cast, offset=1)
+    elif has_char_ref:
+        keep += " The SECOND reference image shows the main character's exact look."
+    if n_style_refs:
+        keep += " The remaining reference images are style references only." + _style_ref_them(n_style_refs)
+    who = (f" Characters in this shot: {cast_text(cast)}." if cast else
+           f" Main character: {character}." if character.strip() else "")
+    return (f"{style_anchor}{who} Final frame of the shot: {end_visual(end, visual)}{keep} "
+            "A single cinematic frame, full scene composition. No text, no letters, no captions, no speech bubbles.")

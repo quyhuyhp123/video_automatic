@@ -37,6 +37,11 @@ class LLMProvider(Provider):
         return False
 
     @property
+    def sees_video(self) -> bool:
+        """Xem được nguyên file video, nghe được cả tiếng. Mặc định: không."""
+        return False
+
+    @property
     def model(self) -> str:
         return self.setting("model")
 
@@ -44,6 +49,22 @@ class LLMProvider(Provider):
 # ---------------------------------------------------------------- CLI (gói đăng ký)
 MAX_ARG_PROMPT = 20000  # Windows giới hạn ~32k ký tự cho một dòng lệnh
 CLI_ENV = {"NODE_USE_SYSTEM_CA": "1"}  # để CLI viết bằng Node nhận chứng chỉ mạng công ty
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def task_file(n: int, src: Path | str, prefix: str = "file", default_ext: str = "") -> str:
+    """Tên gọn của file thứ n (từ 1) khi chép vào thư mục làm việc của CLI: file_01.png, file_02.mp4…"""
+    return f"{prefix}_{n:02d}{Path(src).suffix.lower() or default_ext}"
+
+
+def _stage(folder: Path, files: list, prefix: str = "file", default_ext: str = "") -> list[str]:
+    """Chép các file vào thư mục làm việc của CLI với tên gọn (task_file); trả về tên theo thứ tự."""
+    names = []
+    for n, src in enumerate(files, 1):
+        name = task_file(n, src, prefix, default_ext)
+        shutil.copyfile(src, folder / name)
+        names.append(name)
+    return names
 
 
 def find_exe(name: str) -> str | None:
@@ -82,6 +103,10 @@ class CLIProvider(LLMProvider):
     def sees_images(self) -> bool:
         return self.kind in ("claude", "codex", "agy", "gemini")
 
+    @property
+    def sees_video(self) -> bool:  # đã thử thật: Antigravity CLI xem được nguyên video và nghe được tiếng
+        return self.kind == "agy"
+
     def exe(self) -> str:
         name = self.exe_name
         extra: list[str] = []
@@ -100,8 +125,9 @@ class CLIProvider(LLMProvider):
         return [self.exe(), *self.login_args]
 
     def _build(self, prompt: str, workdir: Path, last_msg: Path | None,
-               images: list[str] | None = None) -> tuple[list[str], str | None]:
-        exe, model = self.exe(), self.model
+               images: list[str] | None = None, write: bool = False, model: str | None = None
+               ) -> tuple[list[str], str | None]:
+        exe, model = self.exe(), (self.model if model is None else model)
         images = images or []
         if images and self.kind == "gemini":  # Gemini CLI nạp file khi prompt có @đường-dẫn
             prompt += "\n\nReference images: " + " ".join("@" + i for i in images)
@@ -112,8 +138,11 @@ class CLIProvider(LLMProvider):
             return [exe, "-p", *(["--model", model] if model else []),
                     *(["--allowedTools", "Read"] if images else [])], prompt
         if self.kind == "codex":
+            if images:  # ảnh gửi kèm bằng -i: ghi tên theo thứ tự để prompt gọi được "ref_01", "image 2"...
+                prompt += "\n\nATTACHED IMAGES (in this order): " + ", ".join(Path(i).name for i in images)
             img_args = [a for i in images for a in ("-i", i)]
-            return [exe, "exec", "--skip-git-repo-check", *(["-m", model] if model else []), *img_args,
+            sandbox = ["--sandbox", "workspace-write"] if write else []  # việc cần ghi file kết quả (vd ảnh)
+            return [exe, "exec", "--skip-git-repo-check", *sandbox, *(["-m", model] if model else []), *img_args,
                     "-o", str(last_msg), "-"], prompt
         if self.kind in ("agy", "gemini"):  # nhận prompt làm tham số sau -p
             if len(prompt) > MAX_ARG_PROMPT:  # prompt quá dài cho dòng lệnh → ghi ra file cho CLI tự đọc
@@ -131,11 +160,7 @@ class CLIProvider(LLMProvider):
         # mỗi lần gọi một thư mục riêng: nhiều việc chạy song song (vd AI chấm nhiều ảnh) không xoá ảnh của nhau
         imgdir = workdir / f"refimg_{uuid.uuid4().hex[:8]}"
         imgdir.mkdir(parents=True, exist_ok=True)
-        names = []
-        for n, src in enumerate(images, 1):  # chép vào thư mục làm việc của CLI, đặt tên ngắn gọn
-            dst = imgdir / f"ref_{n:02d}{Path(src).suffix.lower() or '.jpg'}"
-            shutil.copyfile(src, dst)
-            names.append(f"{imgdir.name}/{dst.name}")
+        names = [f"{imgdir.name}/{x}" for x in _stage(imgdir, images, "ref", ".jpg")]
         try:
             return self.complete(prompt, timeout=timeout, images=names)
         finally:
@@ -144,8 +169,32 @@ class CLIProvider(LLMProvider):
     def complete(self, prompt: str, timeout: int = 900, images: list[str] | None = None) -> str:
         workdir = PROJECTS_DIR / ".llm_workdir"
         workdir.mkdir(exist_ok=True)
+        return self._run(prompt, workdir, images, timeout)
+
+    def run_task(self, prompt: str, files: list[Path], timeout: int = 1200, write: bool = False,
+                 model: str | None = None) -> tuple[str, Path]:
+        """Chạy CLI trong một thư mục riêng có sẵn các file (ảnh, video, âm thanh) đặt tên gọn file_01…; CLI đọc
+        chúng bằng công cụ của nó và có thể ghi file kết quả vào đó (write=True). Trả (câu trả lời, thư mục):
+        người gọi lấy file kết quả rồi tự xoá thư mục."""
+        task = PROJECTS_DIR / ".llm_workdir" / f"task_{uuid.uuid4().hex[:8]}"
+        task.mkdir(parents=True)
+        prompt = prompt.replace("<TASK_DIR>", str(task.resolve()))  # đường dẫn tuyệt đối (Codex image_gen cần)
+        names = _stage(task, files)
+        images = [x for x in names if Path(x).suffix in IMAGE_EXT]
+        others = [x for x in names if x not in images]
+        if others:  # video / âm thanh: chỉ CLI tự mở file được (Antigravity, Gemini CLI)
+            prompt += ("\n\nMEDIA FILES: open each of these files in the current working directory with your tools "
+                       "(watch the video frames AND listen to the audio track) before answering: " + ", ".join(others))
+        try:
+            return self._run(prompt, task, images, timeout, write=write, model=model), task
+        except Exception:
+            shutil.rmtree(task, ignore_errors=True)
+            raise
+
+    def _run(self, prompt: str, workdir: Path, images: list[str] | None, timeout: int, write: bool = False,
+             model: str | None = None) -> str:
         last_msg = Path(tempfile.mkstemp(suffix=".txt", dir=workdir)[1]) if self.kind == "codex" else None
-        cmd, stdin = self._build(prompt, workdir, last_msg, images)
+        cmd, stdin = self._build(prompt, workdir, last_msg, images, write=write, model=model)
         try:
             r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=timeout, cwd=workdir, creationflags=_NO_WINDOW,

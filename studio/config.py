@@ -29,11 +29,24 @@ def save_key(name: str, value: str) -> None:
     os.environ[name] = value
 
 
-def _load_json(path: Path) -> dict:
+_JSON_CACHE: dict[Path, tuple[tuple[int, int], dict]] = {}
+
+
+def _load_json(path: Path, cached: bool = True) -> dict:
+    """Đọc file JSON nhỏ (kết nối, cài đặt). Giao diện đọc hàng trăm lần mỗi lần chạy lại → nhớ bản đã đọc, chỉ đọc
+    lại khi file đổi. Bản nhớ dùng chung: chỉ đọc, muốn sửa thì lấy bản mới (cached=False) rồi _save_json."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        st = path.stat()
+        key = (st.st_mtime_ns, st.st_size)
+        hit = _JSON_CACHE.get(path)
+        if cached and hit and hit[0] == key:
+            return hit[1]
+        data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return {}
+    if cached:
+        _JSON_CACHE[path] = (key, data)
+    return data
 
 
 def _save_json(path: Path, data: dict) -> None:
@@ -45,7 +58,7 @@ def load_connections() -> dict:
 
 
 def save_connection(pid: str, ok: bool, message: str, models: list[str] | None = None) -> None:
-    data = load_connections()
+    data = _load_json(CONN_FILE, cached=False)
     data[pid] = {"ok": ok, "message": message, "models": models or []}
     _save_json(CONN_FILE, data)
 
@@ -55,7 +68,7 @@ def get_setting(key: str, default=None):
 
 
 def set_setting(key: str, value) -> None:
-    data = _load_json(SETTINGS_FILE)
+    data = _load_json(SETTINGS_FILE, cached=False)
     data[key] = value
     _save_json(SETTINGS_FILE, data)
 
