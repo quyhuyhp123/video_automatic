@@ -56,9 +56,9 @@ MODEL_PREFS = {  # model mặc định gợi ý sau khi kết nối (nếu có t
     "gemini_api": ["flash", "pro"], "fal": ["kling-video/v3/standard/text-to-video", "kling", "seedance", "veo3.1/fast"],
     "veo": ["fast", "veo"], "omni": ["gemini-omni-1.2-flash", "omni"], "sora": ["sora-2"], "gemini_tts": ["flash", "tts"],
     "gemini_img": ["flash-image", "image"], "fal_img": ["nano-banana/edit", "/edit"], "openai_img": ["gpt-image"],
-    "colab": ["wan2.2-i2v-a14b-480p", "hunyuanvideo1.5", "ltx-video-i2v", "ltx-video"],
+    "colab": ["ltx-video-i2v", "ltx-video"],  # Colab: giữ model cũ (T4 miễn phí RAM 12.7 GB không chạy được Wan 14B)
     "local": ["wan2.2-i2v-a14b-480p", "hunyuanvideo1.5", "ltx-video-i2v", "ltx-video"],
-    "colab_img": ["flux2-klein-4b", "z-image-turbo", "flux-schnell", "sdxl"],
+    "colab_img": ["flux-schnell", "sdxl"],
     "local_img": ["flux2-klein-4b", "z-image-turbo", "flux-schnell", "sdxl"],
     "agy_img": ["neon-low", "flash", "-low"], "agy_cli": ["neon-high", "pro-high", "neon"],
     "gflow": ["omni-1.2-flash", "veo-lite"], "gflow_img": ["nano2"],
@@ -1332,6 +1332,20 @@ with tabs[2]:
     else:
         V = D["video"]
         I = D.setdefault("image", {"provider": "", "price_per_image": 0.04, "use_ref": True})
+        # chỉ làm một đoạn cảnh (thử nhanh cảnh 1–2 trước khi làm cả video): áp dụng cho nút tạo ảnh và tạo video
+        n_sc = len(proj.scenes)
+        lo, hi = (D.get("scene_range") or [1, n_sc])[:2]
+        lo, hi = max(1, min(int(lo), n_sc)), max(1, min(int(hi), n_sc))
+        if n_sc > 1:
+            lo, hi = st.select_slider("Làm cảnh", options=list(range(1, n_sc + 1)), value=(min(lo, hi), max(lo, hi)),
+                                      key=K("scrange"), format_func=lambda k: f"cảnh {k}",
+                                      help="Nút 🎨 Tạo ảnh khung hình và 🎬 Tạo video chỉ làm các cảnh trong khoảng này "
+                                           "(vd thử cảnh 1–2 trước). Kéo hết hai đầu = cả video.")
+        D["scene_range"] = [lo, hi]
+        SCN = set(range(lo - 1, hi))
+        if len(SCN) < n_sc:
+            st.caption(f"🎯 Đang làm cảnh {lo}–{hi} / {n_sc}: xem clip từng cảnh ở danh sách bên dưới. Xuất video ở "
+                           "bước 4 cần đủ clip của mọi cảnh.")
         I2V_CAPABLE = {"fal", "replicate", "veo", "omni", "sora", "colab", "local", "demo", "gflow"}
 
         # ---------- nguồn video
@@ -1755,12 +1769,12 @@ with tabs[2]:
                         sh = used_shots(proj.scenes[i])[j]
                         return shot_frame(i, j, kind) is not None and sh.get(FK[kind][1]) == specs[key]["sig"]
 
-                    ftodo = [k for k in all_keys if not frame_ok(k)]
+                    ftodo = [k for k in all_keys if not frame_ok(k) and k[0] in SCN]
                     c = st.columns(3)
                     I["price_per_image"] = c[0].number_input("Giá (USD / ảnh)", 0.0, 2.0, float(I.get("price_per_image", 0.04)),
                                                              0.005, format="%.3f", key=K("iprice"))
                     redo_all = c[1].checkbox("Vẽ lại tất cả", key=K("iredo"))
-                    ftargets = list(all_keys) if redo_all else ftodo
+                    ftargets = [k for k in all_keys if k[0] in SCN] if redo_all else ftodo
                     c[2].metric("Ước tính", f"${len(ftargets) * (0 if I['provider'] in COST_FREE else I['price_per_image']):.2f}",
                                 f"{len(ftargets)} ảnh", delta_color="off")
                     qc = st.columns([3, 1.4, 1])
@@ -1886,10 +1900,10 @@ with tabs[2]:
                 s = proj.scenes[i]
                 return not s.get("clip") or not (proj.path / s["clip"]).exists() or s.get("clip_prompt") != sigs[i]
 
-            todo_all = [i for i in range(len(proj.scenes)) if needs(i)]
+            todo_all = [i for i in range(len(proj.scenes)) if needs(i) and i in SCN]
             cols = st.columns(4)
             only_missing = cols[0].checkbox("Chỉ tạo cảnh chưa có / đã đổi", True, key=K("onlymiss"))
-            todo = todo_all if only_missing else list(range(len(proj.scenes)))
+            todo = todo_all if only_missing else sorted(SCN)
             free_video = V["provider"] in COST_FREE
             V["price_per_second"] = cols[1].number_input("Giá (USD / giây video)", 0.0, 10.0,
                                                          0.0 if free_video else float(V.get("price_per_second", 0.0)), 0.01,
