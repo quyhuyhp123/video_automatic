@@ -1889,12 +1889,26 @@ with tabs[2]:
                 sc = proj.scenes[i]
                 sc["clip"], sc["clip_prompt"], sc["clip_error"] = str(out.relative_to(proj.path)), sigs[i], ""
                 sc.pop("clip_src", None)
+                sc.pop("clip_smooth", None)
                 sc["clip_audio"] = media.has_audio(out)
                 fr = frame_of(i) if use_image else None
                 if V["provider"] == "motion" and fr:  # ghi lại để lúc xuất dựng lại ở 1080p/2K/4K từ ảnh gốc
                     m = params.get("motion", "auto")
                     sc["clip_src"] = {"type": "motion", "frame": str(fr.relative_to(proj.path)), "frame_hash": fhash(fr),
                                       "motion": media.MOTIONS[i % len(media.MOTIONS)] if m == "auto" else m}
+
+            def smooth_now(i: int, out: Path, log) -> str:
+                """Làm mượt clip vừa tạo (nội suy RIFE, như lúc xuất) để xem thử thấy ngay; lúc xuất dùng lại bản
+                này (cache theo nội dung clip). Trả đường dẫn bản đã làm mượt (tương đối), "" nếu không cần/không làm."""
+                if V["provider"] in ("motion", "demo") or not D.get("quality", {}).get("smooth", True)                         or not interp.status()[0]:
+                    return ""
+                try:
+                    target = output_fps(proj, extra=[media.video_info(out)[2]], skip=i)
+                    sm = interp.smooth_clip(out, target, proj.dir("hd"), log)
+                    return str(sm.relative_to(proj.path)) if sm != out else ""
+                except Exception as e:  # thiếu model, card đồ hoạ lỗi… → lúc xuất thử lại, không chặn việc tạo clip
+                    log(f"⚠️ chưa làm mượt được ({str(e)[:150]}); lúc xuất sẽ thử lại")
+                    return ""
 
             def needs(i: int) -> bool:
                 s = proj.scenes[i]
@@ -1971,10 +1985,13 @@ with tabs[2]:
                     tmp = out.with_name(out.stem + ".new.mp4")
                     checked_clip(i, params, tmp, log)
                     tmp.replace(out)
-                    return out
+                    return out, smooth_now(i, out, log)
 
-                def clip_done(i, out):
+                def clip_done(i, res):
+                    out, smooth = res
                     set_clip(i, out, params)
+                    if smooth:
+                        proj.scenes[i]["clip_smooth"] = smooth
                     proj.save()
 
                 def clip_fail(i, e):
@@ -2013,7 +2030,12 @@ with tabs[2]:
                         if errs:
                             st.error("Ảnh: " + errs[0][:300])
                     if clip and clip.exists():
-                        st.video(str(clip))
+                        sm = proj.path / sc["clip_smooth"] if sc.get("clip_smooth") else None
+                        sm = sm if sm and sm.exists() and D.get("quality", {}).get("smooth", True) else None
+                        st.video(str(sm or clip))
+                        if sm:
+                            st.caption(f"🎞️ Đã làm mượt {media.video_info(clip)[2]:g} → {media.video_info(sm)[2]:g} "
+                                       "khung/giây (clip gốc vẫn giữ)")
                         if sc.get("clip_qa"):
                             st.caption(qa_caption(sc["clip_qa"]).replace("AI chấm", "AI chấm clip"))
                     else:
@@ -2036,6 +2058,9 @@ with tabs[2]:
                                 checked_clip(i, V["params"], tmp, lambda m: None)
                                 tmp.replace(out)
                                 set_clip(i, out, V["params"])
+                                smooth = smooth_now(i, out, lambda m: None)
+                                if smooth:
+                                    sc["clip_smooth"] = smooth
                             except Exception as e:
                                 sc["clip_error"] = str(e)
                             proj.save()

@@ -26,11 +26,12 @@ def frame_size(aspect: str, res: int = 720) -> tuple[int, int]:
     return upscale.frame_size(aspect, res)
 
 
-def output_fps(proj: Project) -> int:
-    """24 nếu mọi clip đều là video ≤ 25 khung/giây (giống Veo/Flow: giữ nguyên nhịp của model), không thì 30."""
-    rates = []
-    for s in proj.scenes:
-        clip = proj.path / s["clip"] if s.get("clip") else None
+def output_fps(proj: Project, extra: list[float] | None = None, skip: int | None = None) -> int:
+    """24 nếu mọi clip đều là video ≤ 25 khung/giây (giống Veo/Flow: giữ nguyên nhịp của model), không thì 30.
+    extra/skip: tính trước cho clip vừa tạo của cảnh `skip` (chưa ghi vào dự án) có fps trong `extra`."""
+    rates = list(extra or [])
+    for k, s in enumerate(proj.scenes):
+        clip = proj.path / s["clip"] if s.get("clip") and k != skip else None
         if clip and clip.exists():
             try:
                 rates.append(media.video_info(clip)[2])
